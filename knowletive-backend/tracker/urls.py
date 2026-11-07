@@ -63,6 +63,8 @@ urlpatterns = [
     path('admin/tasks/hourly-report/export/', views.admin_hourly_tasks_export_view, name='admin_hourly_tasks_export'),
     
     # Analytics Dashboard (Role-Enforced)
+    path('admin/team-overview/', views.admin_team_overview_view, name='admin_team_overview'),
+    path('admin/team-overview/export/', views.admin_team_overview_export_view, name='admin_team_overview_export'),
     path('admin/analytics/dashboard/', views.admin_analytics_dashboard_view, name='admin_analytics_dashboard'),
     path('analytics/dashboard/', views.analytics_dashboard_view, name='analytics_dashboard'),
 

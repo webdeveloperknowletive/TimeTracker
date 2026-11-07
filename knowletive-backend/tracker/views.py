@@ -1294,6 +1294,7 @@ def admin_dashboard(request):
         return Response({'error': 'Admin permissions required.'}, status=403)
         
     from .auto_closure_service import close_all_active_sessions_at_cutoff, get_current_ist_time
+    from datetime import time as dt_time
     now_ist = get_current_ist_time()
     now_utc = now_ist.astimezone(timezone.utc)
     today_ist_date = now_ist.date()
@@ -6898,4 +6899,537 @@ def admin_reset_tracking_data_view(request):
         return Response(result, status=200)
     except Exception as e:
         return Response({'error': f'Reset failed: {str(e)}'}, status=500)
+
+
+# ==============================================================================
+# ADMIN TEAM OVERVIEW DASHBOARD & EXPORT API
+# ==============================================================================
+
+def format_short_hours_minutes(seconds):
+    """Formats seconds into readable 'Xh YYm' (e.g. 42h 30m, 7h 20m)."""
+    if not seconds or seconds < 0:
+        return "0h 00m"
+    s = int(seconds)
+    hours = s // 3600
+    minutes = (s % 3600) // 60
+    return f"{hours}h {minutes:02d}m"
+
+
+def build_team_overview_data(request):
+    """
+    Computes aggregated team overview metrics strictly from real backend database records:
+    - Office hours: 10:30 AM–7:30 PM IST (late threshold > 10:35:00 AM IST)
+    - Attendance work time strictly excludes breaks
+    - 9-hour work day requires >= 9 hours (32400 seconds) attendance work excluding breaks
+    - Active sessions capped at 7:30 PM IST cutoff
+    - 11 one-hour intervals from 9 AM to 8 PM IST for hourly tasks worked on
+    """
+    from .auto_closure_service import close_all_active_sessions_at_cutoff, get_current_ist_time
+    from datetime import time as dt_time
+    now_ist = get_current_ist_time()
+    now_utc = now_ist.astimezone(timezone.utc)
+    today_ist = now_ist.date()
+
+    # Enforce cutoff closure for all employees if past 7:30 PM IST
+    close_all_active_sessions_at_cutoff(now_ist=now_ist)
+
+    # 1. Date Range Handling
+    period = request.GET.get('period', 'monthly').strip().lower()
+    date_param = request.GET.get('date', '').strip()
+    start_date_param = request.GET.get('start_date', '').strip()
+    end_date_param = request.GET.get('end_date', '').strip()
+    employee_filter_param = request.GET.get('employee_id', '').strip()
+    project_filter = request.GET.get('project', '').strip()
+
+    if start_date_param and end_date_param:
+        try:
+            d_start = date.fromisoformat(start_date_param)
+            d_end = date.fromisoformat(end_date_param)
+            if d_start > d_end:
+                d_start, d_end = d_end, d_start
+            period = 'custom'
+            period_label = f"{d_start.strftime('%d %b %Y')} – {d_end.strftime('%d %b %Y')}"
+        except ValueError:
+            d_start = today_ist.replace(day=1)
+            days_in_m = calendar.monthrange(today_ist.year, today_ist.month)[1]
+            d_end = today_ist.replace(day=days_in_m)
+            period_label = today_ist.strftime('%B %Y')
+    elif period == 'today':
+        d_start = today_ist
+        d_end = today_ist
+        period_label = f"Today ({today_ist.strftime('%d %b %Y')})"
+    elif period == 'specific_date' and date_param:
+        try:
+            d_start = date.fromisoformat(date_param)
+            d_end = d_start
+            period_label = d_start.strftime('%d %b %Y')
+        except ValueError:
+            d_start = today_ist
+            d_end = today_ist
+            period_label = f"Today ({today_ist.strftime('%d %b %Y')})"
+    elif period == 'weekly':
+        d_end = today_ist
+        d_start = today_ist - timedelta(days=6)
+        period_label = f"{d_start.strftime('%d %b')} – {d_end.strftime('%d %b %Y')}"
+    elif period in ['monthly', 'month', 'this_month']:
+        period = 'monthly'
+        d_start = today_ist.replace(day=1)
+        days_in_m = calendar.monthrange(today_ist.year, today_ist.month)[1]
+        d_end = today_ist.replace(day=days_in_m)
+        period_label = today_ist.strftime('%B %Y')
+    else:
+        # Default to current month as in reference image
+        period = 'monthly'
+        d_start = today_ist.replace(day=1)
+        days_in_m = calendar.monthrange(today_ist.year, today_ist.month)[1]
+        d_end = today_ist.replace(day=days_in_m)
+        period_label = today_ist.strftime('%B %Y')
+
+    d_start_str = d_start.isoformat()
+    d_end_str = d_end.isoformat()
+
+    # 2. Employees Scope
+    all_employees = list(User.objects.filter(role='EMPLOYEE').order_by('first_name', 'last_name'))
+    total_employees_count = len(all_employees)
+
+    if employee_filter_param:
+        if str(employee_filter_param).isdigit():
+            target_employees = [u for u in all_employees if u.id == int(employee_filter_param) or u.employee_id == employee_filter_param]
+        else:
+            target_employees = [u for u in all_employees if u.employee_id == employee_filter_param]
+        if not target_employees:
+            target_employees = all_employees
+    else:
+        target_employees = all_employees
+
+    target_user_ids = {u.id for u in target_employees}
+
+    # 3. Live Attendance & Working Now check today
+    all_events = storage.get_all_events()
+    events_by_user_and_date = {}
+    today_active_working_count = 0
+
+    for ev in all_events:
+        dt = parse_iso_utc(ev.get('timestamp'))
+        if dt:
+            ev_date = dt.astimezone(IST_TZ).date()
+            u_id = int(ev.get('user_id', -1))
+            events_by_user_and_date.setdefault((u_id, ev_date), []).append(ev)
+
+    for u in all_employees:
+        u_today_ev = events_by_user_and_date.get((u.id, today_ist), [])
+        if u_today_ev:
+            m = calculate_day_metrics(u_today_ev, now_utc)
+            if m.get('status') in ['Working', 'On Break']:
+                today_active_working_count += 1
+
+    # 4. Fetch Tasks in Date Range
+    filter_uid = list(target_user_ids)[0] if len(target_user_ids) == 1 and employee_filter_param else None
+    all_tasks = storage.get_all_tasks(
+        start_date=d_start_str,
+        end_date=d_end_str,
+        user_id=filter_uid,
+        project=(project_filter if project_filter else None)
+    )
+    scoped_tasks = [t for t in all_tasks if int(t.get('user_id', -1)) in target_user_ids]
+
+    tasks_by_date = {}
+    for t in scoped_tasks:
+        tasks_by_date.setdefault(t.get('date', ''), []).append(t)
+
+    # 5. Compute Employee Summaries across [d_start, d_end]
+    total_period_work_seconds = 0
+    total_period_break_seconds = 0
+    total_late_arrivals_count = 0
+
+    daily_totals = {}
+    cur_d = d_start
+    while cur_d <= d_end:
+        daily_totals[cur_d] = {'work_seconds': 0, 'break_seconds': 0}
+        cur_d += timedelta(days=1)
+
+    employee_activity = []
+    work_time_by_employee_list = []
+
+    # Office arrival cutoff: 10:35:00 AM IST
+    office_start_time = dt_time(10, 30, 0)
+    grace_cutoff_time = dt_time(10, 35, 0)
+
+    for u in target_employees:
+        u_work_sec = 0
+        u_break_sec = 0
+        u_late_days = 0
+        u_nine_hour_days = 0
+        detailed_days = []
+
+        cur_d = d_start
+        while cur_d <= d_end:
+            u_day_ev = events_by_user_and_date.get((u.id, cur_d), [])
+            m = calculate_day_metrics(u_day_ev, now_utc if cur_d == today_ist else None)
+            
+            w_sec = m.get('total_work_seconds', 0)
+            b_sec = m.get('total_break_seconds', 0)
+            
+            # If project filter applied, scale attendance work to project tasks proportion
+            if project_filter:
+                u_day_tasks = tasks_by_date.get(cur_d.isoformat(), [])
+                u_p_tasks = [t for t in u_day_tasks if int(t.get('user_id', -1)) == u.id and project_filter.lower() in (t.get('project_name') or '').lower()]
+                w_sec = sum(storage.calculate_task_duration(t, now_utc) for t in u_p_tasks)
+                b_sec = 0
+
+            u_work_sec += w_sec
+            u_break_sec += b_sec
+            daily_totals[cur_d]['work_seconds'] += w_sec
+            daily_totals[cur_d]['break_seconds'] += b_sec
+
+            # Late arrival check (> 10:35:00 AM IST)
+            is_late = False
+            start_iso = m.get('start_time')
+            if start_iso:
+                start_dt = parse_iso_utc(start_iso).astimezone(IST_TZ)
+                grace_dt = datetime.combine(cur_d, grace_cutoff_time, tzinfo=IST_TZ)
+                if start_dt > grace_dt:
+                    is_late = True
+                    u_late_days += 1
+
+            # 9-hour work check (>= 9 hours attendance work excluding breaks)
+            is_nine_hours = (w_sec >= 9 * 3600)
+            if is_nine_hours:
+                u_nine_hour_days += 1
+
+            if m.get('status') != 'Not Started' or w_sec > 0:
+                detailed_days.append({
+                    'date': cur_d.isoformat(),
+                    'date_display': cur_d.strftime('%d %b %Y'),
+                    'day_name': cur_d.strftime('%a'),
+                    'status': m.get('status', 'Not Started'),
+                    'start_time': m.get('start_time'),
+                    'start_time_display': parse_iso_utc(m['start_time']).astimezone(IST_TZ).strftime('%I:%M:%S %p') if m.get('start_time') else '—',
+                    'end_time': m.get('end_time'),
+                    'end_time_display': parse_iso_utc(m['end_time']).astimezone(IST_TZ).strftime('%I:%M:%S %p') if m.get('end_time') else '—',
+                    'work_seconds': w_sec,
+                    'work_formatted': format_short_hours_minutes(w_sec),
+                    'break_seconds': b_sec,
+                    'break_formatted': format_short_hours_minutes(b_sec),
+                    'is_late': is_late,
+                    'is_nine_hours': is_nine_hours,
+                    'break_segments': m.get('break_segments', [])
+                })
+
+            cur_d += timedelta(days=1)
+
+        total_period_work_seconds += u_work_sec
+        total_period_break_seconds += u_break_sec
+        total_late_arrivals_count += u_late_days
+
+        # Query employee's current active task & reported project status
+        active_task_log = TaskLog.objects.filter(user_id=u.id, status='IN_PROGRESS').order_by('-start_time').first()
+        current_task_title = active_task_log.task_name if active_task_log else None
+        current_project_name = active_task_log.project_name if active_task_log else None
+
+        eps = None
+        if current_project_name:
+            eps = EmployeeProjectStatus.objects.filter(user=u, project_name__iexact=current_project_name).first()
+        if not eps:
+            eps = EmployeeProjectStatus.objects.filter(user=u).order_by('-updated_at').first()
+
+        reported_status = eps.status if eps else None
+        status_display_map = {
+            'JUST_STARTED': 'Just Started',
+            'IN_PROGRESS': 'In Progress',
+            'COMPLETED': 'Completed'
+        }
+        reported_status_display = status_display_map.get(reported_status, '—')
+
+        # Employee tasks in range
+        u_tasks_in_period = [t for t in scoped_tasks if int(t.get('user_id', -1)) == u.id]
+        serialized_tasks = []
+        for t in u_tasks_in_period:
+            dur = storage.calculate_task_duration(t, now_utc)
+            serialized_tasks.append({
+                'task_id': t.get('task_id'),
+                'task_name': t.get('task_name') or 'Unnamed Task',
+                'project_name': t.get('project_name') or 'General',
+                'status': t.get('status', 'COMPLETED'),
+                'duration_seconds': dur,
+                'duration_formatted': format_short_hours_minutes(dur),
+                'date': t.get('date'),
+                'start_time': t.get('start_time'),
+                'end_time': t.get('end_time'),
+                'completed_at': t.get('completed_at')
+            })
+
+        emp_full_name = f"{u.first_name} {u.last_name}".strip() or u.username
+        emp_code = u.employee_id or f"EMP{u.id:03d}"
+
+        employee_activity.append({
+            'user_id': u.id,
+            'employee_id': emp_code,
+            'name': emp_full_name,
+            'email': u.email,
+            'department': u.department or 'General',
+            'current_task': current_task_title or '—',
+            'current_project': current_project_name or '—',
+            'reported_project_status': reported_status,
+            'reported_project_status_display': reported_status_display,
+            'work_seconds': u_work_sec,
+            'work_formatted': format_short_hours_minutes(u_work_sec),
+            'late_days_count': u_late_days,
+            'nine_hour_days_count': u_nine_hour_days,
+            'detailed_days': detailed_days,
+            'tasks': serialized_tasks
+        })
+
+        work_time_by_employee_list.append({
+            'user_id': u.id,
+            'employee_id': emp_code,
+            'name': emp_full_name,
+            'short_name': u.first_name or u.username,
+            'work_seconds': u_work_sec,
+            'work_hours': round(u_work_sec / 3600.0, 2),
+            'work_formatted': format_short_hours_minutes(u_work_sec)
+        })
+
+    # Sort employee activity and work time by work_seconds descending
+    work_time_by_employee_list.sort(key=lambda x: x['work_seconds'], reverse=True)
+    employee_activity.sort(key=lambda x: x['work_seconds'], reverse=True)
+
+    # 6. Daily Work & Break Time Chart Data
+    daily_work_break = []
+    for d, totals in daily_totals.items():
+        w_sec = totals['work_seconds']
+        b_sec = totals['break_seconds']
+        daily_work_break.append({
+            'date': d.isoformat(),
+            'day_name': d.strftime('%a'),
+            'label': d.strftime('%d %b'),
+            'work_hours': round(w_sec / 3600.0, 2),
+            'work_formatted': format_short_hours_minutes(w_sec),
+            'break_hours': round(b_sec / 3600.0, 2),
+            'break_formatted': format_short_hours_minutes(b_sec),
+            'total_hours': round((w_sec + b_sec) / 3600.0, 2)
+        })
+
+    # 7. Task Status Donut Chart & Distinct Tasks Calculation
+    # Distinct tasks mapped into Just Started, In Progress, Completed
+    distinct_tasks_map = {}
+    for t in scoped_tasks:
+        stable_key = t.get('project_task_id') or f"{t.get('project_name', 'General')}::{t.get('task_name', 'Task')}"
+        status = t.get('status', 'COMPLETED')
+        dur = storage.calculate_task_duration(t, now_utc)
+        
+        if stable_key not in distinct_tasks_map:
+            distinct_tasks_map[stable_key] = {
+                'key': stable_key,
+                'name': t.get('task_name') or 'Unnamed Task',
+                'project': t.get('project_name') or 'General',
+                'status': status,
+                'duration': dur,
+                'is_explicit_completed': bool(t.get('is_explicit_completed') or status == 'COMPLETED')
+            }
+        else:
+            prev = distinct_tasks_map[stable_key]
+            prev['duration'] += dur
+            if status == 'COMPLETED' or t.get('is_explicit_completed'):
+                prev['status'] = 'COMPLETED'
+                prev['is_explicit_completed'] = True
+
+    total_distinct_tasks = len(distinct_tasks_map)
+    completed_tasks_count = 0
+    in_progress_tasks_count = 0
+    just_started_tasks_count = 0
+
+    for tk in distinct_tasks_map.values():
+        if tk['is_explicit_completed'] or tk['status'] == 'COMPLETED':
+            completed_tasks_count += 1
+        elif tk['status'] == 'JUST_STARTED' or (tk['status'] == 'IN_PROGRESS' and tk['duration'] < 300):
+            just_started_tasks_count += 1
+        else:
+            in_progress_tasks_count += 1
+
+    js_pct = round((just_started_tasks_count / total_distinct_tasks * 100), 1) if total_distinct_tasks > 0 else 0
+    ip_pct = round((in_progress_tasks_count / total_distinct_tasks * 100), 1) if total_distinct_tasks > 0 else 0
+    comp_pct = round((completed_tasks_count / total_distinct_tasks * 100), 1) if total_distinct_tasks > 0 else 0
+
+    task_status_data = {
+        'total_tasks': total_distinct_tasks,
+        'just_started_count': just_started_tasks_count,
+        'just_started_percentage': js_pct,
+        'in_progress_count': in_progress_tasks_count,
+        'in_progress_percentage': ip_pct,
+        'completed_count': completed_tasks_count,
+        'completed_percentage': comp_pct,
+        'segments': [
+            {'name': 'Just Started', 'key': 'JUST_STARTED', 'value': just_started_tasks_count, 'percentage': js_pct, 'color': '#8b5cf6'},
+            {'name': 'In Progress', 'key': 'IN_PROGRESS', 'value': in_progress_tasks_count, 'percentage': ip_pct, 'color': '#0284c7'},
+            {'name': 'Completed', 'key': 'COMPLETED', 'value': completed_tasks_count, 'percentage': comp_pct, 'color': '#10b981'}
+        ]
+    }
+
+    # 8. Tasks Worked On by Hour (11 one-hour intervals: 9 AM to 8 PM IST)
+    # Check distinct tasks overlapping each slot across the days in the period
+    tasks_by_hour = []
+    for h in range(9, 20):
+        slot_label = f"{h % 12 or 12}{'AM' if h < 12 else 'PM'}"
+        next_h = h + 1
+        next_label = f"{next_h % 12 or 12}{'AM' if next_h < 12 or next_h == 24 else 'PM'}"
+        full_label = f"{h % 12 or 12}:00 {'AM' if h < 12 else 'PM'} – {next_h % 12 or 12}:00 {'AM' if next_h < 12 or next_h == 24 else 'PM'}"
+
+        distinct_tasks_in_slot = set()
+        task_names_in_slot = set()
+
+        cur_day_check = d_start
+        while cur_day_check <= d_end:
+            slot_start_dt = datetime(cur_day_check.year, cur_day_check.month, cur_day_check.day, h, 0, 0, tzinfo=IST_TZ)
+            slot_end_dt = slot_start_dt + timedelta(hours=1)
+            slot_start_utc = slot_start_dt.astimezone(timezone.utc)
+            slot_end_utc = slot_end_dt.astimezone(timezone.utc)
+
+            # Check TaskLog entries on cur_day_check
+            day_tlogs = tasks_by_date.get(cur_day_check.isoformat(), [])
+            for tl in day_tlogs:
+                s_dt = parse_iso_utc(tl.get('start_time'))
+                e_dt = parse_iso_utc(tl.get('end_time'))
+                if not e_dt and tl.get('status') == 'IN_PROGRESS' and cur_day_check == today_ist:
+                    e_dt = now_utc
+                if not e_dt and s_dt:
+                    e_dt = s_dt + timedelta(seconds=tl.get('duration_seconds', 0) or 60)
+
+                if s_dt and e_dt and e_dt > s_dt:
+                    if max(s_dt, slot_start_utc) < min(e_dt, slot_end_utc):
+                        t_id = tl.get('project_task_id') or tl.get('task_id') or tl.get('task_name')
+                        distinct_tasks_in_slot.add(t_id)
+                        t_name = tl.get('task_name') or 'Unnamed Task'
+                        p_name = tl.get('project_name') or 'General'
+                        task_names_in_slot.add(f"{p_name}: {t_name}")
+
+            cur_day_check += timedelta(days=1)
+
+        tasks_by_hour.append({
+            'hour': h,
+            'slot_label': slot_label,
+            'full_label': full_label,
+            'distinct_tasks_count': len(distinct_tasks_in_slot),
+            'task_names': sorted(list(task_names_in_slot))
+        })
+
+    # 9. Available filter options
+    distinct_projects = sorted(list({
+        (t.get('project_name') or 'General').strip()
+        for t in all_tasks
+        if t.get('project_name')
+    }))
+
+    return {
+        'period': period,
+        'period_label': period_label,
+        'date_range': {
+            'start_date': d_start_str,
+            'end_date': d_end_str,
+            'start_date_display': d_start.strftime('%d %b %Y'),
+            'end_date_display': d_end.strftime('%d %b %Y'),
+            'is_single_day': (d_start == d_end)
+        },
+        'summary': {
+            'working_now_count': today_active_working_count,
+            'total_employees': total_employees_count,
+            'working_now_text': f"{today_active_working_count} of {total_employees_count}",
+            'total_work_seconds': total_period_work_seconds,
+            'total_work_formatted': format_short_hours_minutes(total_period_work_seconds),
+            'completed_tasks_count': completed_tasks_count,
+            'total_tasks_count': total_distinct_tasks,
+            'tasks_completed_text': f"{completed_tasks_count} of {total_distinct_tasks}",
+            'late_arrivals_count': total_late_arrivals_count
+        },
+        'daily_work_break': daily_work_break,
+        'task_status': task_status_data,
+        'work_time_by_employee': work_time_by_employee_list,
+        'tasks_by_hour': tasks_by_hour,
+        'employee_activity': employee_activity,
+        'filter_options': {
+            'employees': [{'id': u.id, 'employee_id': u.employee_id or f"EMP{u.id:03d}", 'name': f"{u.first_name} {u.last_name}".strip() or u.username} for u in all_employees],
+            'projects': distinct_projects
+        }
+    }
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def admin_team_overview_view(request):
+    """
+    Authenticated Admin API endpoint returning high-performance aggregated metrics
+    matching the Redesigned Team Overview dashboard reference:
+    - Summary Cards: Working Now (Live), Work Time, Tasks Completed, Late Arrivals
+    - 4 Recharts visual datasets: Daily Work & Break, Task Status Donut, Work by Employee, Tasks Worked on by Hour
+    - Employee Activity Table with detailed modal breakdowns
+    """
+    if request.user.role != 'ADMIN':
+        return Response({'error': 'Unauthorized. Admin privileges required.'}, status=403)
+
+    try:
+        data = build_team_overview_data(request)
+        return Response(data, status=200)
+    except Exception as e:
+        return Response({'error': f'Failed to compute team overview: {str(e)}'}, status=500)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def admin_team_overview_export_view(request):
+    """
+    Exports the current Team Overview data to CSV.
+    """
+    if request.user.role != 'ADMIN':
+        return Response({'error': 'Unauthorized. Admin privileges required.'}, status=403)
+
+    import csv
+    from django.http import HttpResponse
+
+    try:
+        data = build_team_overview_data(request)
+        d_range = data['date_range']
+        filename = f"team_overview_{d_range['start_date']}_to_{d_range['end_date']}.csv"
+
+        response = HttpResponse(content_type='text/csv')
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+
+        writer = csv.writer(response)
+        writer.writerow(["TIMETRACKER TEAM OVERVIEW REPORT"])
+        writer.writerow(["Reporting Period:", data['period_label']])
+        writer.writerow(["Date Range:", f"{d_range['start_date_display']} to {d_range['end_date_display']}"])
+        writer.writerow([])
+        writer.writerow(["SUMMARY METRICS"])
+        writer.writerow(["Working Now (Live):", data['summary']['working_now_text']])
+        writer.writerow(["Work Time (excluding breaks):", data['summary']['total_work_formatted']])
+        writer.writerow(["Tasks Completed:", data['summary']['tasks_completed_text']])
+        writer.writerow(["Late Arrivals:", data['summary']['late_arrivals_count']])
+        writer.writerow([])
+        writer.writerow(["EMPLOYEE ACTIVITY"])
+        writer.writerow([
+            "Employee ID",
+            "Employee Name",
+            "Department",
+            "Current Task",
+            "Reported Project Status",
+            "Work Time (Period)",
+            "Late Days",
+            "Days With 9h Work"
+        ])
+
+        for emp in data['employee_activity']:
+            writer.writerow([
+                emp['employee_id'],
+                emp['name'],
+                emp['department'],
+                emp['current_task'],
+                emp['reported_project_status_display'],
+                emp['work_formatted'],
+                emp['late_days_count'],
+                emp['nine_hour_days_count']
+            ])
+
+        return response
+    except Exception as e:
+        return Response({'error': f'Export failed: {str(e)}'}, status=500)
+
 

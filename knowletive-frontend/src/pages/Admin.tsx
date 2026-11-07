@@ -7,7 +7,7 @@ import {
   FolderKanban, ListTodo, RefreshCw, KeyRound, Copy,
   CheckCircle2, UserCheck, UserX, Bell, Link2, TrendingUp,
   X, Filter, CheckCircle, Eye, EyeOff, Menu, FolderGit2, Sparkles,
-  ChevronLeft, ChevronRight, AlertCircle
+  ChevronLeft, ChevronRight, AlertCircle, LayoutDashboard
 } from 'lucide-react';
 import api from '../lib/api';
 import DailyTaskAnalyticsDashboard from '../components/DailyTaskAnalyticsDashboard';
@@ -15,6 +15,7 @@ import RechartsAnalyticsDashboard from '../components/RechartsAnalyticsDashboard
 import HourlyEmployeeTaskReport from '../components/HourlyEmployeeTaskReport';
 import type { TaskCountFilterKey } from '../components/TaskCountSummaryCards';
 import AdminProjectProgress from '../components/AdminProjectProgress';
+import AdminTeamOverview from '../components/AdminTeamOverview';
 import { formatHumanReadableDuration } from '../utils/formatters';
 
 function getTodayIsoDate(): string {
@@ -26,7 +27,7 @@ function getTodayIsoDate(): string {
 }
 
 export default function Admin() {
-  const [activeTab, setActiveTab] = useState<'attendance' | 'projects' | 'tasks' | 'analytics' | 'reports' | 'users' | 'invitations' | 'settings'>('attendance');
+  const [activeTab, setActiveTab] = useState<'overview' | 'attendance' | 'projects' | 'tasks' | 'analytics' | 'reports' | 'users' | 'invitations' | 'settings'>('overview');
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
   
   // Overview data
@@ -728,11 +729,12 @@ export default function Admin() {
   const overview = dashboardData?.overview || {};
 
   const navItems = [
+    { id: 'overview' as const, label: 'Overview', icon: LayoutDashboard },
     { id: 'attendance' as const, label: 'Live Attendance', icon: Clock },
     { id: 'projects' as const, label: 'Project Progress', icon: FolderGit2 },
-    { id: 'analytics' as const, label: 'Analytics Dashboard', icon: TrendingUp },
     { id: 'tasks' as const, label: 'Daily Task Reports', icon: FolderKanban },
     { id: 'reports' as const, label: 'Reports & Exports', icon: FileSpreadsheet },
+    { id: 'analytics' as const, label: 'Analytics Dashboard', icon: TrendingUp },
     { id: 'users' as const, label: 'User Management', icon: Users, badge: pendingUsers.length },
     { id: 'invitations' as const, label: 'Invitations', icon: KeyRound },
     { id: 'settings' as const, label: 'Schedule Settings', icon: SettingsIcon },
@@ -1098,59 +1100,66 @@ export default function Admin() {
           </div>
         )}
 
-        {/* Top KPI Cards - Modern Stat Badges with Clay Depth */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
-          {/* Total Employees */}
-          <div className="clay-card p-4 sm:p-5 hover:border-indigo-200 transition group">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] uppercase font-bold text-slate-500 tracking-wider">Total Staff</span>
-              <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shadow-2xs group-hover:scale-105 transition">
-                <Users size={17} />
-              </div>
-            </div>
-            <p className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">{overview.total_employees ?? '--'}</p>
-            <p className="text-[11px] text-slate-500 mt-1 font-medium">Registered workforce</p>
-          </div>
+        {/* TAB 0: TEAM OVERVIEW DASHBOARD (PRIMARY ADMIN OVERVIEW) */}
+        {activeTab === 'overview' && (
+          <AdminTeamOverview />
+        )}
 
-          {/* Active / Working Now */}
-          <div className="clay-card p-4 sm:p-5 hover:border-emerald-300 transition group">
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span className="text-[11px] uppercase font-bold text-emerald-700 tracking-wider">Working Now</span>
+        {/* Top KPI Cards - Modern Stat Badges for Live Attendance */}
+        {activeTab === 'attendance' && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+            {/* Total Employees */}
+            <div className="clay-card p-4 sm:p-5 hover:border-indigo-200 transition group">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] uppercase font-bold text-slate-500 tracking-wider">Total Staff</span>
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shadow-2xs group-hover:scale-105 transition">
+                  <Users size={17} />
+                </div>
               </div>
-              <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-2xs group-hover:scale-105 transition">
-                <Clock size={17} />
-              </div>
+              <p className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">{overview.total_employees ?? '--'}</p>
+              <p className="text-[11px] text-slate-500 mt-1 font-medium">Registered workforce</p>
             </div>
-            <p className="text-2xl sm:text-3xl font-black text-emerald-700 tracking-tight">{overview.active_now ?? '--'}</p>
-            <p className="text-[11px] text-emerald-600 mt-1 font-medium">Currently clocked-in</p>
-          </div>
 
-          {/* Late Starts Today */}
-          <div className="clay-card p-4 sm:p-5 hover:border-amber-300 transition group">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] uppercase font-bold text-amber-700 tracking-wider">Late Today</span>
-              <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shadow-2xs group-hover:scale-105 transition">
-                <AlertTriangle size={17} />
+            {/* Active / Working Now */}
+            <div className="clay-card p-4 sm:p-5 hover:border-emerald-300 transition group">
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="text-[11px] uppercase font-bold text-emerald-700 tracking-wider">Working Now</span>
+                </div>
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-2xs group-hover:scale-105 transition">
+                  <Clock size={17} />
+                </div>
               </div>
+              <p className="text-2xl sm:text-3xl font-black text-emerald-700 tracking-tight">{overview.active_now ?? '--'}</p>
+              <p className="text-[11px] text-emerald-600 mt-1 font-medium">Currently clocked-in</p>
             </div>
-            <p className="text-2xl sm:text-3xl font-black text-amber-600 tracking-tight">{overview.late_today ?? '0'}</p>
-            <p className="text-[11px] text-amber-600/90 mt-1 font-medium">Started past schedule</p>
-          </div>
 
-          {/* Missing Clock-Outs */}
-          <div className="clay-card p-4 sm:p-5 hover:border-rose-300 transition group">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] uppercase font-bold text-rose-700 tracking-wider">Missing Clock-Out</span>
-              <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shadow-2xs group-hover:scale-105 transition">
-                <Clock size={17} />
+            {/* Late Starts Today */}
+            <div className="clay-card p-4 sm:p-5 hover:border-amber-300 transition group">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] uppercase font-bold text-amber-700 tracking-wider">Late Today</span>
+                <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shadow-2xs group-hover:scale-105 transition">
+                  <AlertTriangle size={17} />
+                </div>
               </div>
+              <p className="text-2xl sm:text-3xl font-black text-amber-600 tracking-tight">{overview.late_today ?? '0'}</p>
+              <p className="text-[11px] text-amber-600/90 mt-1 font-medium">Started past schedule</p>
             </div>
-            <p className="text-2xl sm:text-3xl font-black text-rose-600 tracking-tight">{overview.missing_clockouts ?? '0'}</p>
-            <p className="text-[11px] text-rose-600/90 mt-1 font-medium">Requires correction</p>
+
+            {/* Missing Clock-Outs */}
+            <div className="clay-card p-4 sm:p-5 hover:border-rose-300 transition group">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] uppercase font-bold text-rose-700 tracking-wider">Missing Clock-Out</span>
+                <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shadow-2xs group-hover:scale-105 transition">
+                  <Clock size={17} />
+                </div>
+              </div>
+              <p className="text-2xl sm:text-3xl font-black text-rose-600 tracking-tight">{overview.missing_clockouts ?? '0'}</p>
+              <p className="text-[11px] text-rose-600/90 mt-1 font-medium">Requires correction</p>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* TAB 1: ATTENDANCE (LIVE & MONTHLY) */}
         {activeTab === 'attendance' && (
