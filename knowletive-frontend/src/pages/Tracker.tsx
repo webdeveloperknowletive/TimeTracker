@@ -739,16 +739,21 @@ export default function Tracker() {
     setErrorMsg('');
     try {
       await api.post('/auth/logout/');
-      // Clear active task and local cached credentials
+    } catch (err: any) {
+      console.warn('Backend logout warning:', err);
+      // Only block sign-out if user is actively clocked in and server returned an explicit error
+      if (err.response?.data?.error && (status === 'Working' || status === 'On Break')) {
+        setErrorMsg(err.response.data.error);
+        setLoggingOut(false);
+        return;
+      }
+    } finally {
+      // Clear active task and local cached credentials so user is never trapped
       setActiveTask(null);
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      navigate('/login');
-    } catch (err: any) {
-      const msg = err.response?.data?.error || err.response?.data?.message || 'Failed to safely close your active work sessions on the server. Please check your connection and retry, or click "End Workday" before signing out.';
-      setErrorMsg(msg);
-    } finally {
       setLoggingOut(false);
+      navigate('/login');
     }
   };
 
