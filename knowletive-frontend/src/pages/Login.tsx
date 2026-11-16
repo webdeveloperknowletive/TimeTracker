@@ -40,7 +40,11 @@ export default function Login() {
         navigate('/');
       }
     } catch (err: any) {
-      setError(err.response?.data?.error || 'Invalid username or password. Please try again.');
+      if (!err.response) {
+        setError('Unable to connect to backend server. Please verify the backend is running at http://localhost:8000.');
+      } else {
+        setError(err.response?.data?.error || 'Invalid username or password. Please try again.');
+      }
     } finally {
       setLoading(false);
     }
