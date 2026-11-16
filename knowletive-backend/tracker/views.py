@@ -6971,6 +6971,13 @@ def build_team_overview_data(request):
         d_end = today_ist
         d_start = today_ist - timedelta(days=6)
         period_label = f"{d_start.strftime('%d %b')} – {d_end.strftime('%d %b %Y')}"
+    elif period in ['previous_month', 'last_month', 'prev_month']:
+        period = 'previous_month'
+        first_this_month = today_ist.replace(day=1)
+        last_day_prev_month = first_this_month - timedelta(days=1)
+        d_start = last_day_prev_month.replace(day=1)
+        d_end = last_day_prev_month
+        period_label = d_start.strftime('%B %Y')
     elif period in ['monthly', 'month', 'this_month']:
         period = 'monthly'
         d_start = today_ist.replace(day=1)
@@ -7041,6 +7048,8 @@ def build_team_overview_data(request):
     total_period_work_seconds = 0
     total_period_break_seconds = 0
     total_late_arrivals_count = 0
+    total_absent_days_count = 0
+    total_half_days_count = 0
 
     daily_totals = {}
     cur_d = d_start
@@ -7054,13 +7063,25 @@ def build_team_overview_data(request):
     # Office arrival cutoff: 10:35:00 AM IST
     office_start_time = dt_time(10, 30, 0)
     grace_cutoff_time = dt_time(10, 35, 0)
+    half_day_start_time = dt_time(13, 0, 0)  # 1:00 PM IST
+    half_day_end_time = dt_time(19, 30, 0)    # 7:30 PM IST
 
     for u in target_employees:
         u_work_sec = 0
         u_break_sec = 0
         u_late_days = 0
         u_nine_hour_days = 0
+        u_absent_days = 0
+        u_half_days = 0
         detailed_days = []
+
+        # Account creation / joining date check (IST)
+        u_joining_date = None
+        if getattr(u, 'date_joined', None):
+            try:
+                u_joining_date = u.date_joined.astimezone(IST_TZ).date()
+            except Exception:
+                pass
 
         cur_d = d_start
         while cur_d <= d_end:
@@ -7082,27 +7103,50 @@ def build_team_overview_data(request):
             daily_totals[cur_d]['work_seconds'] += w_sec
             daily_totals[cur_d]['break_seconds'] += b_sec
 
-            # Late arrival check (> 10:35:00 AM IST)
+            # Check if this day had valid attendance activity
+            has_attendance = bool(u_day_ev) or (m.get('status') != 'Not Started') or (w_sec > 0) or bool(m.get('start_time'))
+            is_weekend = (cur_d.weekday() >= 5)  # Sat or Sun
+            is_future = (cur_d > today_ist)
+            is_prior_to_joining = (u_joining_date is not None and cur_d < u_joining_date)
+
             is_late = False
-            start_iso = m.get('start_time')
-            if start_iso:
-                start_dt = parse_iso_utc(start_iso).astimezone(IST_TZ)
-                grace_dt = datetime.combine(cur_d, grace_cutoff_time, tzinfo=IST_TZ)
-                if start_dt > grace_dt:
-                    is_late = True
-                    u_late_days += 1
+            is_nine_hours = False
+            is_half_day = False
+            is_absent = False
 
-            # 9-hour work check (>= 9 hours attendance work excluding breaks)
-            is_nine_hours = (w_sec >= 9 * 3600)
-            if is_nine_hours:
-                u_nine_hour_days += 1
+            if has_attendance:
+                # 1. Late arrival check (> 10:35:00 AM IST)
+                start_iso = m.get('start_time')
+                if start_iso:
+                    start_dt = parse_iso_utc(start_iso).astimezone(IST_TZ)
+                    grace_dt = datetime.combine(cur_d, grace_cutoff_time, tzinfo=IST_TZ)
+                    if start_dt > grace_dt:
+                        is_late = True
+                        u_late_days += 1
 
-            if m.get('status') != 'Not Started' or w_sec > 0:
+                # 2. 9-hour work check (>= 9 hours attendance work excluding breaks)
+                is_nine_hours = (w_sec >= 9 * 3600)
+                if is_nine_hours:
+                    u_nine_hour_days += 1
+
+                # 3. Half Day check:
+                # Clock-out between 1:00 PM IST (13:00) and 7:30 PM IST (19:30).
+                # An employee still actively clocked in today (no logout timestamp yet) is not prematurely flagged.
+                end_iso = m.get('end_time')
+                if end_iso:
+                    end_dt = parse_iso_utc(end_iso).astimezone(IST_TZ)
+                    logout_t = end_dt.time()
+                    if half_day_start_time < logout_t < half_day_end_time:
+                        is_half_day = True
+                        u_half_days += 1
+                elif cur_d == today_ist and m.get('status') in ['Working', 'On Break']:
+                    is_half_day = False
+
                 detailed_days.append({
                     'date': cur_d.isoformat(),
                     'date_display': cur_d.strftime('%d %b %Y'),
                     'day_name': cur_d.strftime('%a'),
-                    'status': m.get('status', 'Not Started'),
+                    'status': m.get('status', 'Completed'),
                     'start_time': m.get('start_time'),
                     'start_time_display': parse_iso_utc(m['start_time']).astimezone(IST_TZ).strftime('%I:%M:%S %p') if m.get('start_time') else '—',
                     'end_time': m.get('end_time'),
@@ -7113,14 +7157,45 @@ def build_team_overview_data(request):
                     'break_formatted': format_short_hours_minutes(b_sec),
                     'is_late': is_late,
                     'is_nine_hours': is_nine_hours,
+                    'is_half_day': is_half_day,
+                    'is_absent': False,
                     'break_segments': m.get('break_segments', [])
                 })
+            else:
+                # Absent Days:
+                # Count elapsed scheduled working days within the selected date range
+                # (excluding non-working weekends, excluding future dates, not prior to joining)
+                # where the employee has no clock-in/attendance record.
+                if not is_weekend and not is_future and not is_prior_to_joining:
+                    is_absent = True
+                    u_absent_days += 1
+                    detailed_days.append({
+                        'date': cur_d.isoformat(),
+                        'date_display': cur_d.strftime('%d %b %Y'),
+                        'day_name': cur_d.strftime('%a'),
+                        'status': 'Absent',
+                        'start_time': None,
+                        'start_time_display': '—',
+                        'end_time': None,
+                        'end_time_display': '—',
+                        'work_seconds': 0,
+                        'work_formatted': '0h 00m',
+                        'break_seconds': 0,
+                        'break_formatted': '0h 00m',
+                        'is_late': False,
+                        'is_nine_hours': False,
+                        'is_half_day': False,
+                        'is_absent': True,
+                        'break_segments': []
+                    })
 
             cur_d += timedelta(days=1)
 
         total_period_work_seconds += u_work_sec
         total_period_break_seconds += u_break_sec
         total_late_arrivals_count += u_late_days
+        total_absent_days_count += u_absent_days
+        total_half_days_count += u_half_days
 
         # Query employee's current active task & reported project status
         active_task_log = TaskLog.objects.filter(user_id=u.id, status='IN_PROGRESS').order_by('-start_time').first()
@@ -7175,6 +7250,8 @@ def build_team_overview_data(request):
             'work_seconds': u_work_sec,
             'work_formatted': format_short_hours_minutes(u_work_sec),
             'late_days_count': u_late_days,
+            'half_days_count': u_half_days,
+            'absent_days_count': u_absent_days,
             'nine_hour_days_count': u_nine_hour_days,
             'detailed_days': detailed_days,
             'tasks': serialized_tasks
@@ -7339,7 +7416,9 @@ def build_team_overview_data(request):
             'completed_tasks_count': completed_tasks_count,
             'total_tasks_count': total_distinct_tasks,
             'tasks_completed_text': f"{completed_tasks_count} of {total_distinct_tasks}",
-            'late_arrivals_count': total_late_arrivals_count
+            'late_arrivals_count': total_late_arrivals_count,
+            'absent_days_count': total_absent_days_count,
+            'half_days_count': total_half_days_count
         },
         'daily_work_break': daily_work_break,
         'task_status': task_status_data,
@@ -7403,6 +7482,8 @@ def admin_team_overview_export_view(request):
         writer.writerow(["Work Time (excluding breaks):", data['summary']['total_work_formatted']])
         writer.writerow(["Tasks Completed:", data['summary']['tasks_completed_text']])
         writer.writerow(["Late Arrivals:", data['summary']['late_arrivals_count']])
+        writer.writerow(["Absent Days (Period):", data['summary'].get('absent_days_count', 0)])
+        writer.writerow(["Half Days (Period):", data['summary'].get('half_days_count', 0)])
         writer.writerow([])
         writer.writerow(["EMPLOYEE ACTIVITY"])
         writer.writerow([
@@ -7413,6 +7494,8 @@ def admin_team_overview_export_view(request):
             "Reported Project Status",
             "Work Time (Period)",
             "Late Days",
+            "Half Days",
+            "Absent Days",
             "Days With 9h Work"
         ])
 
@@ -7425,6 +7508,8 @@ def admin_team_overview_export_view(request):
                 emp['reported_project_status_display'],
                 emp['work_formatted'],
                 emp['late_days_count'],
+                emp.get('half_days_count', 0),
+                emp.get('absent_days_count', 0),
                 emp['nine_hour_days_count']
             ])
 

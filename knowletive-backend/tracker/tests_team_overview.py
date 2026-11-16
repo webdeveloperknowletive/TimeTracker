@@ -127,4 +127,65 @@ class TeamOverviewTests(TestCase):
         res = self.client.get('/api/admin/team-overview/export/?period=monthly')
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res['Content-Type'], 'text/csv')
-        self.assertIn('TIMETRACKER TEAM OVERVIEW REPORT', res.content.decode('utf-8'))
+        csv_text = res.content.decode('utf-8')
+        self.assertIn('TIMETRACKER TEAM OVERVIEW REPORT', csv_text)
+        self.assertIn('Absent Days (Period):', csv_text)
+        self.assertIn('Half Days (Period):', csv_text)
+        self.assertIn('Absent Days', csv_text)
+        self.assertIn('Half Days', csv_text)
+
+    def test_half_day_and_absent_days_calculation(self):
+        self.client.force_authenticate(user=self.admin_user)
+
+        # 2026-11-04 was a Wednesday (working day)
+        # 2026-11-05 was a Thursday (working day)
+        # Set joining date of emp1 to before 2026-11-01
+        self.emp1.date_joined = datetime(2026, 10, 1, 0, 0, 0, tzinfo=IST_TZ)
+        self.emp1.save()
+
+        # On 2026-11-04: emp1 clocks in at 10:30 AM and clocks out at 3:30 PM (15:30 IST).
+        # This is between 1:00 PM (13:00) and 7:30 PM (19:30) IST, so it is a HALF DAY.
+        # It must NOT be counted as Absent.
+        t_clockin = datetime(2026, 11, 4, 10, 30, 0, tzinfo=IST_TZ).astimezone(timezone.utc)
+        t_clockout = datetime(2026, 11, 4, 15, 30, 0, tzinfo=IST_TZ).astimezone(timezone.utc)
+        TimeEvent.objects.create(event_id=str(uuid.uuid4()), user_id=self.emp1.id, event_type='START_WORK', timestamp=t_clockin.isoformat())
+        TimeEvent.objects.create(event_id=str(uuid.uuid4()), user_id=self.emp1.id, event_type='END_WORK', timestamp=t_clockout.isoformat())
+
+        # On 2026-11-05: emp1 has NO attendance records at all.
+        # It is a Thursday, in the past, after joining date -> ABSENT DAY.
+
+        # Query custom range from 2026-11-04 to 2026-11-05 for emp1 only
+        res = self.client.get(f'/api/admin/team-overview/?period=custom&start_date=2026-11-04&end_date=2026-11-05&employee_id={self.emp1.id}')
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+
+        self.assertEqual(data['summary']['half_days_count'], 1)
+        self.assertEqual(data['summary']['absent_days_count'], 1)
+
+        emp_row = data['employee_activity'][0]
+        self.assertEqual(emp_row['half_days_count'], 1)
+        self.assertEqual(emp_row['absent_days_count'], 1)
+
+        # Verify detailed_days
+        days = emp_row['detailed_days']
+        self.assertEqual(len(days), 2)
+
+        day_half = next(d for d in days if d['date'] == '2026-11-04')
+        self.assertTrue(day_half['is_half_day'])
+        self.assertFalse(day_half['is_absent'])
+
+        day_absent = next(d for d in days if d['date'] == '2026-11-05')
+        self.assertFalse(day_absent['is_half_day'])
+        self.assertTrue(day_absent['is_absent'])
+        self.assertEqual(day_absent['status'], 'Absent')
+
+    def test_previous_month_filter(self):
+        self.client.force_authenticate(user=self.admin_user)
+        res = self.client.get('/api/admin/team-overview/?period=previous_month')
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data['period'], 'previous_month')
+        self.assertIn('summary', data)
+        self.assertIn('absent_days_count', data['summary'])
+        self.assertIn('half_days_count', data['summary'])
+

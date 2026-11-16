@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Users, Clock, CheckCircle2, AlertTriangle, Download,
-  RefreshCw, Eye, X
+  RefreshCw, Eye, X, UserX, Clock4
 } from 'lucide-react';
 import {
   ResponsiveContainer, BarChart, Bar, PieChart, Pie, Cell,
@@ -27,6 +27,8 @@ interface SummaryData {
   total_tasks_count: number;
   tasks_completed_text: string;
   late_arrivals_count: number;
+  absent_days_count: number;
+  half_days_count: number;
 }
 
 interface DailyWorkBreakItem {
@@ -92,6 +94,8 @@ interface DetailedDay {
   break_formatted: string;
   is_late: boolean;
   is_nine_hours: boolean;
+  is_half_day?: boolean;
+  is_absent?: boolean;
   break_segments: any[];
 }
 
@@ -121,6 +125,8 @@ interface EmployeeActivityItem {
   work_seconds: number;
   work_formatted: string;
   late_days_count: number;
+  half_days_count: number;
+  absent_days_count: number;
   nine_hour_days_count: number;
   detailed_days: DetailedDay[];
   tasks: EmployeeTask[];
@@ -283,6 +289,7 @@ export default function AdminTeamOverview() {
               <option value="specific_date">Specific Date</option>
               <option value="weekly">Weekly</option>
               <option value="monthly">This Month</option>
+              <option value="previous_month">Previous Month</option>
               <option value="custom">Custom Range</option>
             </select>
           </div>
@@ -383,8 +390,8 @@ export default function AdminTeamOverview() {
         </div>
       )}
 
-      {/* SUMMARY CARDS (4 in a row) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* SUMMARY CARDS (6 in a row / responsive grid) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
         {/* Card 1: Working Now */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all flex items-center justify-between">
           <div className="space-y-1">
@@ -399,7 +406,7 @@ export default function AdminTeamOverview() {
               <span className="text-[11px] font-semibold text-teal-700">Live Clocked-in</span>
             </div>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-teal-50 border border-teal-100 flex items-center justify-center text-teal-600 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-teal-50 border border-teal-100 flex items-center justify-center text-teal-600 shadow-sm shrink-0">
             <Users size={22} />
           </div>
         </div>
@@ -417,7 +424,7 @@ export default function AdminTeamOverview() {
               Breaks excluded
             </p>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-purple-50 border border-purple-100 flex items-center justify-center text-purple-600 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-purple-50 border border-purple-100 flex items-center justify-center text-purple-600 shadow-sm shrink-0">
             <Clock size={22} />
           </div>
         </div>
@@ -435,7 +442,7 @@ export default function AdminTeamOverview() {
               Distinct tasks finished
             </p>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-teal-50 border border-teal-100 flex items-center justify-center text-teal-600 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-teal-50 border border-teal-100 flex items-center justify-center text-teal-600 shadow-sm shrink-0">
             <CheckCircle2 size={22} />
           </div>
         </div>
@@ -453,8 +460,44 @@ export default function AdminTeamOverview() {
               &gt; 10:35 AM IST cutoff
             </p>
           </div>
-          <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600 shadow-sm shrink-0">
             <AlertTriangle size={22} />
+          </div>
+        </div>
+
+        {/* Card 5: Absent Days */}
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all flex items-center justify-between">
+          <div className="space-y-1">
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">
+              Absent Days (Period)
+            </span>
+            <div className="text-2xl sm:text-3xl font-extrabold text-rose-600 tracking-tight">
+              {data?.summary?.absent_days_count ?? 0}
+            </div>
+            <p className="text-[11px] font-medium text-slate-400">
+              Working days missed
+            </p>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-100 flex items-center justify-center text-rose-600 shadow-sm shrink-0">
+            <UserX size={22} />
+          </div>
+        </div>
+
+        {/* Card 6: Half Days */}
+        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all flex items-center justify-between">
+          <div className="space-y-1">
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">
+              Half Days (Period)
+            </span>
+            <div className="text-2xl sm:text-3xl font-extrabold text-indigo-600 tracking-tight">
+              {data?.summary?.half_days_count ?? 0}
+            </div>
+            <p className="text-[11px] font-medium text-slate-400">
+              1:00 PM – 7:30 PM IST cutoff
+            </p>
+          </div>
+          <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shadow-sm shrink-0">
+            <Clock4 size={22} />
           </div>
         </div>
       </div>
@@ -805,6 +848,8 @@ export default function AdminTeamOverview() {
                   {period === 'today' ? 'Work Today' : 'Work Time'}
                 </th>
                 <th className="py-3.5 px-4">Late Days</th>
+                <th className="py-3.5 px-4">Half Days</th>
+                <th className="py-3.5 px-4">Absent Days</th>
                 <th className="py-3.5 px-4">Days With 9h Work</th>
                 <th className="py-3.5 px-4 text-center">View</th>
               </tr>
@@ -875,6 +920,24 @@ export default function AdminTeamOverview() {
                         )}
                       </td>
 
+                      {/* Half Days */}
+                      <td className="py-3.5 px-4 font-semibold text-slate-700">
+                        {(emp.half_days_count ?? 0) > 0 ? (
+                          <span className="text-indigo-600 font-bold">{emp.half_days_count}</span>
+                        ) : (
+                          <span className="text-slate-400">0</span>
+                        )}
+                      </td>
+
+                      {/* Absent Days */}
+                      <td className="py-3.5 px-4 font-semibold text-slate-700">
+                        {(emp.absent_days_count ?? 0) > 0 ? (
+                          <span className="text-rose-600 font-bold">{emp.absent_days_count}</span>
+                        ) : (
+                          <span className="text-slate-400">0</span>
+                        )}
+                      </td>
+
                       {/* Days with 9h Work */}
                       <td className="py-3.5 px-4 font-semibold text-slate-700">
                         {emp.nine_hour_days_count > 0 ? (
@@ -899,7 +962,7 @@ export default function AdminTeamOverview() {
                 })
               ) : (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-400 text-xs">
+                  <td colSpan={9} className="py-8 text-center text-slate-400 text-xs">
                     No employees matching current filters
                   </td>
                 </tr>
@@ -937,7 +1000,7 @@ export default function AdminTeamOverview() {
             </div>
 
             {/* Modal Summary Metrics */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-6 border-b border-slate-100 bg-white">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 p-6 border-b border-slate-100 bg-white">
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/60">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Total Work</span>
                 <span className="text-lg font-extrabold text-slate-900">{selectedEmployeeForModal.work_formatted}</span>
@@ -949,6 +1012,14 @@ export default function AdminTeamOverview() {
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/60">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Late Days</span>
                 <span className="text-lg font-extrabold text-amber-600">{selectedEmployeeForModal.late_days_count}</span>
+              </div>
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/60">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Half Days</span>
+                <span className="text-lg font-extrabold text-indigo-600">{selectedEmployeeForModal.half_days_count ?? 0}</span>
+              </div>
+              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/60">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Absent Days</span>
+                <span className="text-lg font-extrabold text-rose-600">{selectedEmployeeForModal.absent_days_count ?? 0}</span>
               </div>
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/60">
                 <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">9h Work Days</span>
@@ -1004,6 +1075,16 @@ export default function AdminTeamOverview() {
                           {day.is_late && (
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
                               Late
+                            </span>
+                          )}
+                          {day.is_half_day && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              Half Day
+                            </span>
+                          )}
+                          {day.is_absent && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
+                              Absent
                             </span>
                           )}
                           {day.is_nine_hours && (
