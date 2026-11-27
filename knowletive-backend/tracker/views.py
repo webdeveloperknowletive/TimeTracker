@@ -28,6 +28,13 @@ from .models import (
     generate_project_id, generate_task_id, generate_session_id
 )
 from .storage_adapter import storage
+from .constants import (
+    REQUIRED_WORKING_HOURS,
+    REQUIRED_WORKING_MINUTES,
+    REQUIRED_WORK_SECONDS,
+    BREAK_DURATION_MINUTES,
+    EXPECTED_OFFICE_HOURS
+)
 
 IST_TZ = zoneinfo.ZoneInfo("Asia/Kolkata")
 
@@ -239,12 +246,12 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
       First clock-in after 10:35:00 AM IST is late.
       Missing clock-in must not be counted as late.
       Count each attendance date once, even with multiple sessions or sign-ins.
-    - Completed 9 Hours: counted work duration for the day >= 9 hours (32400 seconds).
+    - Completed 8 Hours: counted work duration for the day >= 8 hours (28800 seconds / REQUIRED_WORK_SECONDS).
       Excludes breaks, paused attendance time, and time after End Workday or Sign Out.
       Uses attendance work sessions, not task timers.
       Combines valid sessions from the same day without counting overlapping time twice.
       Splits sessions crossing midnight in IST correctly across calendar days.
-      Today qualifies once 9 hours are reached.
+      Today qualifies once 8 hours are reached.
     """
     if now_utc is None:
         now_utc = datetime.now(timezone.utc)
@@ -298,6 +305,7 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
                 first_clock_in_by_date[ev_date] = ev_ist
 
     late_arrivals_count = 0
+    completed_8_hours_count = 0
     completed_9_hours_count = 0
     days_data = []
 
@@ -350,17 +358,19 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
             if clock_in_time > time(10, 35, 0):
                 is_late = True
 
-        completed_9h = (total_work_seconds >= 9 * 3600)
+        completed_8h = (total_work_seconds >= REQUIRED_WORK_SECONDS)
+        completed_9h = completed_8h  # Backwards compatibility alias
 
         if is_late:
             late_arrivals_count += 1
-        if completed_9h:
+        if completed_8h:
+            completed_8_hours_count += 1
             completed_9_hours_count += 1
 
         if has_record:
             late_str = "Late Arrival" if is_late else "On Time"
-            nine_str = "Completed 9h" if completed_9h else "Under 9h"
-            result_str = f"{late_str} • {nine_str}"
+            eight_str = "Completed 8h" if completed_8h else "Under 8h"
+            result_str = f"{late_str} • {eight_str}"
         elif is_future:
             result_str = "Upcoming"
         elif day_date.weekday() >= 5:
@@ -403,8 +413,10 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
             late_display = 'Late' if is_late else 'On Time'
 
         nine_hours_display = '-'
+        eight_hours_display = '-'
         if has_record:
-            nine_hours_display = 'Yes' if completed_9h else 'No'
+            nine_hours_display = 'Yes' if completed_8h else 'No'
+            eight_hours_display = 'Yes' if completed_8h else 'No'
 
         days_data.append({
             'date': date_str,
@@ -416,11 +428,14 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
             'final_clock_out': final_clock_out,
             'late_display': late_display,
             'nine_hours_display': nine_hours_display,
+            'eight_hours_display': eight_hours_display,
             'counted_work_seconds': total_work_seconds,
             'counted_work_formatted': work_formatted,
             'counted_work_digital': f"{hours:02d}:{minutes:02d}:{seconds:02d}",
             'is_late': is_late,
+            'completed_8_hours': completed_8h,
             'completed_9_hours': completed_9h,
+            'completed_workday': completed_8h,
             'has_record': has_record,
             'is_today': is_today,
             'attendance_result': result_str
@@ -431,7 +446,9 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
         'month': month,
         'month_name': month_name,
         'late_arrivals_count': late_arrivals_count,
+        'completed_8_hours_count': completed_8_hours_count,
         'completed_9_hours_count': completed_9_hours_count,
+        'completed_workday_count': completed_8_hours_count,
         'total_days_worked': sum(1 for d in days_data if d['has_record']),
         'days': days_data
     }
@@ -1268,6 +1285,7 @@ def admin_monthly_attendance_summary_view(request):
             'department': emp.department or 'General',
             'designation': getattr(emp, 'designation', '') or '',
             'late_arrivals_count': summary['late_arrivals_count'],
+            'completed_8_hours_count': summary['completed_8_hours_count'],
             'completed_9_hours_count': summary['completed_9_hours_count'],
             'total_days_worked': summary['total_days_worked'],
             'days': summary['days']
@@ -2384,17 +2402,17 @@ def get_monthly_timesheet_data(target_user, year, month, filter_project=None, fi
             else:
                 total_day_seconds = metrics['total_work_seconds'] + metrics['total_break_seconds']
 
-        required_seconds = 32400  # 9 hours
-        is_completed = total_day_seconds >= required_seconds
+        required_seconds = REQUIRED_WORK_SECONDS  # 8 hours of valid working time (excluding breaks)
+        is_completed = metrics['total_work_seconds'] >= required_seconds
         completion_status = 'Completed' if is_completed else 'Not Completed'
-        diff_sec = max(0, required_seconds - total_day_seconds) if not is_completed else max(0, total_day_seconds - required_seconds)
+        diff_sec = max(0, required_seconds - metrics['total_work_seconds']) if not is_completed else max(0, metrics['total_work_seconds'] - required_seconds)
 
         td_h = total_day_seconds // 3600
         td_m = (total_day_seconds % 3600) // 60
         td_s = total_day_seconds % 60
         total_day_duration_str = f"{td_h:02d}:{td_m:02d}:{td_s:02d}"
 
-        req_h = required_seconds // 3600
+        req_h = REQUIRED_WORKING_HOURS
         required_hours_str = f"{req_h:02d}:00:00"
 
         diff_h = diff_sec // 3600
@@ -7070,6 +7088,7 @@ def build_team_overview_data(request):
         u_work_sec = 0
         u_break_sec = 0
         u_late_days = 0
+        u_eight_hour_days = 0
         u_nine_hour_days = 0
         u_absent_days = 0
         u_half_days = 0
@@ -7110,6 +7129,7 @@ def build_team_overview_data(request):
             is_prior_to_joining = (u_joining_date is not None and cur_d < u_joining_date)
 
             is_late = False
+            is_eight_hours = False
             is_nine_hours = False
             is_half_day = False
             is_absent = False
@@ -7124,9 +7144,11 @@ def build_team_overview_data(request):
                         is_late = True
                         u_late_days += 1
 
-                # 2. 9-hour work check (>= 9 hours attendance work excluding breaks)
-                is_nine_hours = (w_sec >= 9 * 3600)
-                if is_nine_hours:
+                # 2. 8-hour work check (>= 8 hours attendance work excluding breaks)
+                is_eight_hours = (w_sec >= REQUIRED_WORK_SECONDS)
+                is_nine_hours = is_eight_hours
+                if is_eight_hours:
+                    u_eight_hour_days += 1
                     u_nine_hour_days += 1
 
                 # 3. Half Day check:
@@ -7156,6 +7178,7 @@ def build_team_overview_data(request):
                     'break_seconds': b_sec,
                     'break_formatted': format_short_hours_minutes(b_sec),
                     'is_late': is_late,
+                    'is_eight_hours': is_eight_hours,
                     'is_nine_hours': is_nine_hours,
                     'is_half_day': is_half_day,
                     'is_absent': False,
@@ -7183,6 +7206,7 @@ def build_team_overview_data(request):
                         'break_seconds': 0,
                         'break_formatted': '0h 00m',
                         'is_late': False,
+                        'is_eight_hours': False,
                         'is_nine_hours': False,
                         'is_half_day': False,
                         'is_absent': True,
@@ -7252,6 +7276,7 @@ def build_team_overview_data(request):
             'late_days_count': u_late_days,
             'half_days_count': u_half_days,
             'absent_days_count': u_absent_days,
+            'eight_hour_days_count': u_eight_hour_days,
             'nine_hour_days_count': u_nine_hour_days,
             'detailed_days': detailed_days,
             'tasks': serialized_tasks
@@ -7496,7 +7521,7 @@ def admin_team_overview_export_view(request):
             "Late Days",
             "Half Days",
             "Absent Days",
-            "Days With 9h Work"
+            "Days With 8h Work"
         ])
 
         for emp in data['employee_activity']:
@@ -7510,7 +7535,7 @@ def admin_team_overview_export_view(request):
                 emp['late_days_count'],
                 emp.get('half_days_count', 0),
                 emp.get('absent_days_count', 0),
-                emp['nine_hour_days_count']
+                emp.get('eight_hour_days_count', emp.get('nine_hour_days_count', 0))
             ])
 
         return response

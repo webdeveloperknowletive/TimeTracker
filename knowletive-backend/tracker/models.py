@@ -53,6 +53,9 @@ class User(AbstractUser):
     designation = models.CharField(max_length=100, blank=True, default='')
     employment_status = models.CharField(max_length=50, default='Active')
     approval_status = models.CharField(max_length=20, choices=APPROVAL_CHOICES, default='APPROVED')
+    slot_in_time = models.CharField(max_length=10, blank=True, default='')
+    slot_out_time = models.CharField(max_length=10, blank=True, default='')
+    grace_minutes = models.IntegerField(null=True, blank=True, default=15)
 
     def __str__(self):
         full_name = f"{self.first_name} {self.last_name}".strip()
@@ -280,6 +283,9 @@ class TimesheetEntry(models.Model):
     project_name = models.CharField(max_length=200, blank=True, null=True)
     task_name = models.CharField(max_length=200, blank=True, null=True)
     work_description = models.TextField(blank=True, null=True)
+    slot_in_time = models.CharField(max_length=10, blank=True, null=True)
+    slot_out_time = models.CharField(max_length=10, blank=True, null=True)
+    grace_minutes = models.IntegerField(null=True, blank=True)
 
 class AuditLog(models.Model):
     log_id = models.CharField(max_length=100, primary_key=True)

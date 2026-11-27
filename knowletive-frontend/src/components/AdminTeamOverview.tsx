@@ -94,6 +94,7 @@ interface DetailedDay {
   break_formatted: string;
   is_late: boolean;
   is_nine_hours: boolean;
+  is_eight_hours?: boolean;
   is_half_day?: boolean;
   is_absent?: boolean;
   break_segments: any[];
@@ -128,6 +129,7 @@ interface EmployeeActivityItem {
   half_days_count: number;
   absent_days_count: number;
   nine_hour_days_count: number;
+  eight_hour_days_count?: number;
   detailed_days: DetailedDay[];
   tasks: EmployeeTask[];
 }
@@ -850,7 +852,7 @@ export default function AdminTeamOverview() {
                 <th className="py-3.5 px-4">Late Days</th>
                 <th className="py-3.5 px-4">Half Days</th>
                 <th className="py-3.5 px-4">Absent Days</th>
-                <th className="py-3.5 px-4">Days With 9h Work</th>
+                <th className="py-3.5 px-4">Days With 8h Work</th>
                 <th className="py-3.5 px-4 text-center">View</th>
               </tr>
             </thead>
@@ -938,10 +940,10 @@ export default function AdminTeamOverview() {
                         )}
                       </td>
 
-                      {/* Days with 9h Work */}
+                      {/* Days with 8h Work */}
                       <td className="py-3.5 px-4 font-semibold text-slate-700">
-                        {emp.nine_hour_days_count > 0 ? (
-                          <span className="text-teal-700 font-bold">{emp.nine_hour_days_count}</span>
+                        {(emp.eight_hour_days_count ?? emp.nine_hour_days_count) > 0 ? (
+                          <span className="text-teal-700 font-bold">{emp.eight_hour_days_count ?? emp.nine_hour_days_count}</span>
                         ) : (
                           <span className="text-slate-400">0</span>
                         )}
@@ -1022,8 +1024,8 @@ export default function AdminTeamOverview() {
                 <span className="text-lg font-extrabold text-rose-600">{selectedEmployeeForModal.absent_days_count ?? 0}</span>
               </div>
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200/60">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">9h Work Days</span>
-                <span className="text-lg font-extrabold text-teal-700">{selectedEmployeeForModal.nine_hour_days_count}</span>
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">8h Work Days</span>
+                <span className="text-lg font-extrabold text-teal-700">{selectedEmployeeForModal.eight_hour_days_count ?? selectedEmployeeForModal.nine_hour_days_count}</span>
               </div>
             </div>
 
@@ -1087,9 +1089,9 @@ export default function AdminTeamOverview() {
                               Absent
                             </span>
                           )}
-                          {day.is_nine_hours && (
+                          {(day.is_eight_hours ?? day.is_nine_hours) && (
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-50 text-teal-700 border border-teal-200">
-                              9h Met
+                              8h Met
                             </span>
                           )}
                         </div>

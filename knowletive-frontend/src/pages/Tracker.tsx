@@ -107,6 +107,7 @@ export default function Tracker() {
     month_name: string;
     late_arrivals_count: number;
     completed_9_hours_count: number;
+    completed_8_hours_count?: number;
     total_days_worked: number;
     days: Array<{
       date: string;
@@ -120,6 +121,7 @@ export default function Tracker() {
       counted_work_digital: string;
       is_late: boolean;
       completed_9_hours: boolean;
+      completed_8_hours?: boolean;
       has_record: boolean;
       is_today: boolean;
       attendance_result: string;
@@ -757,11 +759,12 @@ export default function Tracker() {
     }
   };
 
-  const OFFICE_REQUIRED_SECONDS = 9 * 3600; // 9 hours
+  const OFFICE_REQUIRED_SECONDS = 8 * 3600; // 8 hours (480 minutes) of valid working time
   const progressPercentage = Math.min(100, (elapsedWork / OFFICE_REQUIRED_SECONDS) * 100);
   const remainingSeconds = Math.max(0, OFFICE_REQUIRED_SECONDS - elapsedWork);
   const extraSeconds = Math.max(0, elapsedWork - OFFICE_REQUIRED_SECONDS);
   const is9HoursCompleted = elapsedWork >= OFFICE_REQUIRED_SECONDS;
+  const is8HoursCompleted = is9HoursCompleted;
 
   const isStartReminderActive = !reminderDismissed && status === 'Not Started';
   const isEndReminderActive = !reminderDismissed && (status === 'Working' || status === 'On Break');
@@ -1040,23 +1043,23 @@ export default function Tracker() {
                   {formatDigitalDuration(elapsedTotalDay)}
                 </div>
                 
-                {/* 9 Hour Completion Progress with Clay Inset Well */}
+                {/* 8 Hour Completion Progress with Clay Inset Well */}
                 {status !== 'Not Started' && (
                   <div className="mt-3 sm:mt-4 flex flex-col items-center">
                     <div className="w-full max-w-sm clay-inset-well h-2.5 mb-1.5 p-0.5 overflow-hidden flex items-center">
                       <div 
-                        className={`h-full rounded-full transition-all duration-1000 shadow-xs ${is9HoursCompleted ? 'bg-gradient-to-r from-emerald-500 to-teal-500' : 'bg-gradient-to-r from-indigo-500 to-indigo-600'}`}
+                        className={`h-full rounded-full transition-all duration-1000 shadow-xs ${is8HoursCompleted ? 'bg-gradient-to-r from-emerald-500 to-teal-500' : 'bg-gradient-to-r from-indigo-500 to-indigo-600'}`}
                         style={{ width: `${progressPercentage}%` }}
                       />
                     </div>
                     
-                    {is9HoursCompleted ? (
+                    {is8HoursCompleted ? (
                       <p className="text-xs text-emerald-700 font-bold flex items-center gap-1.5">
-                        <CheckCircle2 size={14} /> 9 Hours Completed (Extra: {formatDigitalDuration(extraSeconds)})
+                        <CheckCircle2 size={14} /> 8 Hours Completed (Extra: {formatDigitalDuration(extraSeconds)})
                       </p>
                     ) : (
                       <p className="text-[11px] text-slate-500 font-medium flex items-center gap-1.5">
-                        <span>{progressPercentage.toFixed(1)}% of 9h completed</span>
+                        <span>{progressPercentage.toFixed(1)}% of 8h completed</span>
                         <span className="text-slate-300">•</span>
                         <span className="text-indigo-700 font-semibold">Remaining: {formatDigitalDuration(remainingSeconds)}</span>
                       </p>
@@ -1384,10 +1387,10 @@ export default function Tracker() {
                   <div className="min-w-0">
                     <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1.5">
                       <CheckCircle2 size={13} className="text-emerald-500 shrink-0" />
-                      <span>Completed 9 Hours</span>
+                      <span>Completed 8 Hours</span>
                     </p>
                     <p className="text-lg sm:text-xl font-black text-slate-900 mt-0.5">
-                      {monthlyAttendance ? `${monthlyAttendance.completed_9_hours_count} days` : '...'}
+                      {monthlyAttendance ? `${monthlyAttendance.completed_8_hours_count ?? monthlyAttendance.completed_9_hours_count} days` : '...'}
                     </p>
                   </div>
                   <span className="text-[10px] sm:text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg group-hover:bg-emerald-100 transition shrink-0">
@@ -1400,7 +1403,7 @@ export default function Tracker() {
               <p className="text-[11px] text-slate-500 mt-2 font-medium flex items-start gap-1.5">
                 <Info size={13} className="text-indigo-500 shrink-0 mt-0.5" />
                 <span>
-                  Office start time is 10:30 AM with a 5-minute grace period (10:35:00 AM IST cutoff). Breaks and non-working periods are excluded from the 9-hour counted work total.
+                  Office start time is 10:30 AM with a 5-minute grace period (10:35:00 AM IST cutoff). Breaks and non-working periods are excluded from the 8-hour counted work total.
                 </span>
               </p>
             </div>
@@ -1587,7 +1590,7 @@ export default function Tracker() {
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                Completed 9 Hours ({monthlyAttendance?.completed_9_hours_count || 0})
+                Completed 8 Hours ({monthlyAttendance ? (monthlyAttendance.completed_8_hours_count ?? monthlyAttendance.completed_9_hours_count) : 0})
               </button>
               <button
                 type="button"
@@ -1646,12 +1649,12 @@ export default function Tracker() {
                         {d.has_record && (
                           <span
                             className={`inline-block text-[9px] font-bold px-1.5 py-0.2 rounded ${
-                              d.completed_9_hours
+                              (d.completed_8_hours ?? d.completed_9_hours)
                                 ? 'bg-emerald-100 text-emerald-800'
                                 : 'bg-slate-100 text-slate-600'
                             }`}
                           >
-                            {d.completed_9_hours ? '≥ 9 Hours' : '< 9 Hours'}
+                            {(d.completed_8_hours ?? d.completed_9_hours) ? '≥ 8 Hours' : '< 8 Hours'}
                           </span>
                         )}
                       </div>
@@ -1659,7 +1662,7 @@ export default function Tracker() {
                       <div className="text-right">
                         <span
                           className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            d.attendance_result.includes('Completed 9h')
+                            d.attendance_result.includes('Completed 8h') || d.attendance_result.includes('Completed 9h')
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                               : d.is_late
                               ? 'bg-amber-50 text-amber-700 border border-amber-200'

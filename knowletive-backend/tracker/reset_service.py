@@ -43,15 +43,22 @@ EXTERNAL_WEBSITE_TABLES = [
 ]
 
 def get_current_db_info():
-    with connection.cursor() as cur:
-        cur.execute("SELECT current_database(), current_user, inet_server_addr(), inet_server_port();")
-        info = cur.fetchone()
-        return {
-            'database': info[0],
-            'user': info[1],
-            'server_addr': str(info[2]) if info[2] else 'local',
-            'server_port': info[3]
-        }
+    if connection.vendor == 'postgresql':
+        with connection.cursor() as cur:
+            cur.execute("SELECT current_database(), current_user, inet_server_addr(), inet_server_port();")
+            info = cur.fetchone()
+            return {
+                'database': info[0],
+                'user': info[1],
+                'server_addr': str(info[2]) if info[2] else 'local',
+                'server_port': info[3]
+            }
+    return {
+        'database': str(settings.DATABASES['default'].get('NAME', 'sqlite')),
+        'user': 'sqlite',
+        'server_addr': 'local',
+        'server_port': 'local'
+    }
 
 def get_table_counts():
     counts = {}

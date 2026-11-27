@@ -93,61 +93,72 @@ class MonthlyAttendanceSummaryTests(TestCase):
         self.assertFalse(day4['is_late'])
         self.assertFalse(day4['has_record'])
 
-    def test_nine_hour_durations_and_breaks(self):
+    def test_eight_hour_durations_and_breaks(self):
         """
-        - Below 9 hours (8h 59m 59s = 32399s): completed_9_hours is False
-        - Exactly 9 hours (32400s): completed_9_hours is True
-        - Above 9 hours (9h 15m): completed_9_hours is True
-        - 10 hours presence with 1.5 hours break = 8.5 hours work: completed_9_hours is False
+        Verify the required attendance scenarios under the 8-hour policy:
+        - 7 hours 59 minutes (28740s): Incomplete (completed_8_hours = False)
+        - 8 hours (28800s): Completed (completed_8_hours = True)
+        - 8 hours 30 minutes (30600s): Completed (completed_8_hours = True)
+        - 9 hours (32400s): Completed (completed_8_hours = True)
         """
         year = 2026
         month = 11
 
-        # Day 5: 32399s (8h 59m 59s) -> under 9 hours
+        # Scenario 1: Day 5: 7 hours 59 minutes (28740s) -> Incomplete
         d5_start = datetime(year, month, 5, 10, 0, 0, tzinfo=IST_TZ).astimezone(timezone.utc)
-        d5_end = d5_start + timedelta(seconds=32399)
+        d5_end = d5_start + timedelta(hours=7, minutes=59)
         create_event(user_id=self.employee1.id, event_type='START_WORK', timestamp=d5_start.isoformat())
         create_event(user_id=self.employee1.id, event_type='END_WORK', timestamp=d5_end.isoformat())
 
-        # Day 6: exactly 32400s (9 hours) -> completed 9 hours
+        # Scenario 2: Day 6: exactly 8 hours (28800s) -> Completed
         d6_start = datetime(year, month, 6, 10, 0, 0, tzinfo=IST_TZ).astimezone(timezone.utc)
-        d6_end = d6_start + timedelta(seconds=32400)
+        d6_end = d6_start + timedelta(hours=8)
         create_event(user_id=self.employee1.id, event_type='START_WORK', timestamp=d6_start.isoformat())
         create_event(user_id=self.employee1.id, event_type='END_WORK', timestamp=d6_end.isoformat())
 
-        # Day 7: 33300s (9h 15m) -> completed 9 hours
+        # Scenario 3: Day 7: 8 hours 30 minutes work (10h presence with 1.5h break = 8.5h work = 30600s) -> Completed
         d7_start = datetime(year, month, 7, 10, 0, 0, tzinfo=IST_TZ).astimezone(timezone.utc)
-        d7_end = d7_start + timedelta(seconds=33300)
+        d7_break_s = d7_start + timedelta(hours=4)
+        d7_break_e = d7_break_s + timedelta(hours=1, minutes=30)
+        d7_end = d7_start + timedelta(hours=10)
         create_event(user_id=self.employee1.id, event_type='START_WORK', timestamp=d7_start.isoformat())
+        create_event(user_id=self.employee1.id, event_type='START_BREAK', timestamp=d7_break_s.isoformat())
+        create_event(user_id=self.employee1.id, event_type='RESUME_WORK', timestamp=d7_break_e.isoformat())
         create_event(user_id=self.employee1.id, event_type='END_WORK', timestamp=d7_end.isoformat())
 
-        # Day 8: 10h presence (36000s) with 1.5h break (5400s) = 8.5h work (30600s) -> under 9 hours
+        # Scenario 4: Day 8: 9 hours work (32400s) -> Completed
         d8_start = datetime(year, month, 8, 10, 0, 0, tzinfo=IST_TZ).astimezone(timezone.utc)
-        d8_break_s = d8_start + timedelta(hours=4)
-        d8_break_e = d8_break_s + timedelta(hours=1, minutes=30)
-        d8_end = d8_start + timedelta(hours=10)
+        d8_end = d8_start + timedelta(hours=9)
         create_event(user_id=self.employee1.id, event_type='START_WORK', timestamp=d8_start.isoformat())
-        create_event(user_id=self.employee1.id, event_type='START_BREAK', timestamp=d8_break_s.isoformat())
-        create_event(user_id=self.employee1.id, event_type='RESUME_WORK', timestamp=d8_break_e.isoformat())
         create_event(user_id=self.employee1.id, event_type='END_WORK', timestamp=d8_end.isoformat())
 
         summary = calculate_monthly_attendance_summary(self.employee1, year, month)
-        self.assertEqual(summary['completed_9_hours_count'], 2)  # Day 6 and Day 7
+        self.assertEqual(summary['completed_8_hours_count'], 3)  # Day 6, Day 7, Day 8
+        self.assertEqual(summary['completed_9_hours_count'], 3)  # backwards compatible alias
 
+        # Verify Scenario 1: 7h 59m -> Incomplete
         d5 = next(d for d in summary['days'] if d['date'] == '2026-11-05')
+        self.assertFalse(d5['completed_8_hours'])
         self.assertFalse(d5['completed_9_hours'])
-        self.assertEqual(d5['counted_work_seconds'], 32399)
+        self.assertEqual(d5['counted_work_seconds'], 28740)
 
+        # Verify Scenario 2: 8h 00m -> Completed
         d6 = next(d for d in summary['days'] if d['date'] == '2026-11-06')
+        self.assertTrue(d6['completed_8_hours'])
         self.assertTrue(d6['completed_9_hours'])
-        self.assertEqual(d6['counted_work_seconds'], 32400)
+        self.assertEqual(d6['counted_work_seconds'], 28800)
 
+        # Verify Scenario 3: 8h 30m -> Completed
         d7 = next(d for d in summary['days'] if d['date'] == '2026-11-07')
+        self.assertTrue(d7['completed_8_hours'])
         self.assertTrue(d7['completed_9_hours'])
+        self.assertEqual(d7['counted_work_seconds'], 30600)
 
+        # Verify Scenario 4: 9h 00m -> Completed
         d8 = next(d for d in summary['days'] if d['date'] == '2026-11-08')
-        self.assertFalse(d8['completed_9_hours'])
-        self.assertEqual(d8['counted_work_seconds'], 30600)
+        self.assertTrue(d8['completed_8_hours'])
+        self.assertTrue(d8['completed_9_hours'])
+        self.assertEqual(d8['counted_work_seconds'], 32400)
 
     def test_both_late_and_completed_9_hours_and_repeated_sessions(self):
         """
@@ -177,7 +188,7 @@ class MonthlyAttendanceSummaryTests(TestCase):
         self.assertEqual(d9['first_clock_in_short'], '10:45 AM')
         self.assertEqual(d9['counted_work_seconds'], 34200) # 9.5 hours
         self.assertIn("Late Arrival", d9['attendance_result'])
-        self.assertIn("Completed 9h", d9['attendance_result'])
+        self.assertIn("Completed 8h", d9['attendance_result'])
 
     def test_midnight_crossing_session_split(self):
         """

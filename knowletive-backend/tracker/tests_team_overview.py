@@ -133,6 +133,7 @@ class TeamOverviewTests(TestCase):
         self.assertIn('Half Days (Period):', csv_text)
         self.assertIn('Absent Days', csv_text)
         self.assertIn('Half Days', csv_text)
+        self.assertIn('Days With 8h Work', csv_text)
 
     def test_half_day_and_absent_days_calculation(self):
         self.client.force_authenticate(user=self.admin_user)

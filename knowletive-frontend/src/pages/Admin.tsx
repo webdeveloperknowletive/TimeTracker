@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { 
   Users, Download, LogOut, Clock, Shield, Search, 
   Plus, Edit2, AlertTriangle, FileSpreadsheet,
-  Settings as SettingsIcon, Calendar, Activity,
+  Calendar, Activity,
   FolderKanban, ListTodo, RefreshCw, KeyRound, Copy,
   CheckCircle2, UserCheck, UserX, Bell, Link2, TrendingUp,
   X, Filter, CheckCircle, Eye, EyeOff, Menu, FolderGit2, Sparkles,
@@ -13,10 +13,21 @@ import api from '../lib/api';
 import DailyTaskAnalyticsDashboard from '../components/DailyTaskAnalyticsDashboard';
 import RechartsAnalyticsDashboard from '../components/RechartsAnalyticsDashboard';
 import HourlyEmployeeTaskReport from '../components/HourlyEmployeeTaskReport';
+import EmployeeAttendanceDetailView from '../components/EmployeeAttendanceDetailView';
 import type { TaskCountFilterKey } from '../components/TaskCountSummaryCards';
 import AdminProjectProgress from '../components/AdminProjectProgress';
 import AdminTeamOverview from '../components/AdminTeamOverview';
-import { formatHumanReadableDuration } from '../utils/formatters';
+import { formatHumanReadableDuration, formatShiftSlot } from '../utils/formatters';
+
+const SHIFT_PRESETS = [
+  { id: '09:30-18:30', label: '09:30 AM – 06:30 PM (9 hrs • General Shift)', inTime: '09:30', outTime: '18:30' },
+  { id: '10:00-19:00', label: '10:00 AM – 07:00 PM (9 hrs • Mid Morning)', inTime: '10:00', outTime: '19:00' },
+  { id: '10:30-19:30', label: '10:30 AM – 07:30 PM (9 hrs • Office Standard)', inTime: '10:30', outTime: '19:30' },
+  { id: '09:00-18:00', label: '09:00 AM – 06:00 PM (9 hrs • Early Shift)', inTime: '09:00', outTime: '18:00' },
+  { id: '13:00-22:00', label: '01:00 PM – 10:00 PM (9 hrs • Evening Shift)', inTime: '13:00', outTime: '22:00' },
+  { id: '21:00-06:00', label: '09:00 PM – 06:00 AM (9 hrs • Night / Next Day)', inTime: '21:00', outTime: '06:00' },
+  { id: 'CUSTOM', label: 'Custom Time Slot...', inTime: '', outTime: '' },
+];
 
 function getTodayIsoDate(): string {
   const d = new Date();
@@ -27,7 +38,7 @@ function getTodayIsoDate(): string {
 }
 
 export default function Admin() {
-  const [activeTab, setActiveTab] = useState<'overview' | 'attendance' | 'projects' | 'tasks' | 'analytics' | 'reports' | 'users' | 'invitations' | 'settings'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'attendance' | 'tasks' | 'projects' | 'reports' | 'analytics' | 'users' | 'invitations'>('overview');
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
   
   // Overview data
@@ -52,6 +63,7 @@ export default function Admin() {
   const [selectedEmployeeMonthlyDetails, setSelectedEmployeeMonthlyDetails] = useState<any | null>(null);
   const [monthlyDetailTab, setMonthlyDetailTab] = useState<'all' | 'late' | 'nine_hours'>('all');
   const [showEmployeeMonthlyModal, setShowEmployeeMonthlyModal] = useState<boolean>(false);
+  const [selectedDetailEmployee, setSelectedDetailEmployee] = useState<any | null>(null);
 
   // Invitations & Onboarding state
   const [invitationsList, setInvitationsList] = useState<any[]>([]);
@@ -118,8 +130,12 @@ export default function Admin() {
     department: '',
     designation: '',
     role: 'EMPLOYEE',
-    password: ''
+    password: '',
+    slot_in_time: '09:30',
+    slot_out_time: '18:30',
+    grace_minutes: 15
   });
+  const [shiftPreset, setShiftPreset] = useState<string>('09:30-18:30');
   const [designationChoice, setDesignationChoice] = useState<string>('Software Developer');
   const [customDesignation, setCustomDesignation] = useState<string>('');
 
@@ -133,8 +149,12 @@ export default function Admin() {
       department: '',
       designation: 'Software Developer',
       role: 'EMPLOYEE',
-      password: ''
+      password: '',
+      slot_in_time: '09:30',
+      slot_out_time: '18:30',
+      grace_minutes: 15
     });
+    setShiftPreset('09:30-18:30');
     setDesignationChoice('Software Developer');
     setCustomDesignation('');
     setShowUserPassword(false);
@@ -156,6 +176,13 @@ export default function Admin() {
     }
     setDesignationChoice(choice);
     setCustomDesignation(custom);
+
+    const inTime = u.slot_in_time || '09:30';
+    const outTime = u.slot_out_time || '18:30';
+    const grace = u.grace_minutes != null ? u.grace_minutes : 15;
+    const matchedPreset = SHIFT_PRESETS.find(p => p.id !== 'CUSTOM' && p.inTime === inTime && p.outTime === outTime);
+    setShiftPreset(matchedPreset ? matchedPreset.id : 'CUSTOM');
+
     setUserFormData({
       username: u.username || '',
       first_name: u.first_name || '',
@@ -164,7 +191,10 @@ export default function Admin() {
       department: u.department || '',
       designation: desig,
       role: u.role || 'EMPLOYEE',
-      password: ''
+      password: '',
+      slot_in_time: inTime,
+      slot_out_time: outTime,
+      grace_minutes: grace
     });
     setShowUserPassword(false);
     setShowAddUserModal(true);
@@ -193,13 +223,6 @@ export default function Admin() {
     reason: ''
   });
 
-  // Settings form
-  const [settingsForm, setSettingsForm] = useState({
-    work_start_time: '10:00',
-    work_end_time: '19:00',
-    timezone: 'Asia/Kolkata'
-  });
-
   const navigate = useNavigate();
   const currentUser = useMemo(() => {
     try {
@@ -220,15 +243,9 @@ export default function Admin() {
   const loadAllAdminData = async () => {
     setLoading(true);
     try {
-      // 1. Critical initial render: overview attendance dashboard & company settings
-      const [dashRes, settingsRes] = await Promise.all([
-        api.get('/admin/dashboard/'),
-        api.get('/settings/').catch(() => ({ data: null }))
-      ]);
+      // 1. Critical initial render: overview attendance dashboard
+      const dashRes = await api.get('/admin/dashboard/');
       setDashboardData(dashRes.data);
-      if (settingsRes.data) {
-        setSettingsForm(settingsRes.data);
-      }
       setErrorMsg('');
       setLoading(false);
 
@@ -528,7 +545,20 @@ export default function Admin() {
       setShowAddUserModal(false);
       setShowUserPassword(false);
       setEditUserData(null);
-      setUserFormData({ username: '', first_name: '', last_name: '', email: '', department: '', designation: '', role: 'EMPLOYEE', password: '' });
+      setUserFormData({
+        username: '',
+        first_name: '',
+        last_name: '',
+        email: '',
+        department: '',
+        designation: '',
+        role: 'EMPLOYEE',
+        password: '',
+        slot_in_time: '09:30',
+        slot_out_time: '18:30',
+        grace_minutes: 15
+      });
+      setShiftPreset('09:30-18:30');
       setDesignationChoice('Software Developer');
       setCustomDesignation('');
       loadAllAdminData();
@@ -706,17 +736,6 @@ export default function Admin() {
     }
   };
 
-  const handleSaveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await api.post('/settings/', settingsForm);
-      alert('Office schedule settings updated successfully.');
-      loadAllAdminData();
-    } catch (err: any) {
-      setErrorMsg('Failed to update settings.');
-    }
-  };
-
   const handleLogout = async () => {
     try {
       await api.post('/auth/logout/');
@@ -731,13 +750,12 @@ export default function Admin() {
   const navItems = [
     { id: 'overview' as const, label: 'Overview', icon: LayoutDashboard },
     { id: 'attendance' as const, label: 'Live Attendance', icon: Clock },
-    { id: 'projects' as const, label: 'Project Progress', icon: FolderGit2 },
     { id: 'tasks' as const, label: 'Daily Task Reports', icon: FolderKanban },
+    { id: 'projects' as const, label: 'Project Progress', icon: FolderGit2 },
     { id: 'reports' as const, label: 'Reports & Exports', icon: FileSpreadsheet },
     { id: 'analytics' as const, label: 'Analytics Dashboard', icon: TrendingUp },
     { id: 'users' as const, label: 'User Management', icon: Users, badge: pendingUsers.length },
     { id: 'invitations' as const, label: 'Invitations', icon: KeyRound },
-    { id: 'settings' as const, label: 'Schedule Settings', icon: SettingsIcon },
   ];
 
   return (
@@ -1163,6 +1181,19 @@ export default function Admin() {
 
         {/* TAB 1: ATTENDANCE (LIVE & MONTHLY) */}
         {activeTab === 'attendance' && (
+          selectedDetailEmployee ? (
+            <EmployeeAttendanceDetailView
+              employee={selectedDetailEmployee}
+              year={adminAttendanceYear}
+              month={adminAttendanceMonth}
+              onBack={() => setSelectedDetailEmployee(null)}
+              onMonthChange={(y, m) => {
+                setAdminAttendanceYear(y);
+                setAdminAttendanceMonth(m);
+                loadAdminMonthlyAttendance(y, m);
+              }}
+            />
+          ) : (
           <div className="space-y-6 animate-in fade-in duration-200">
             {/* Sub-module View Switcher: Live Today vs. Monthly Attendance */}
             <div className="flex items-center gap-2 border-b border-slate-200/80 pb-3 flex-wrap">
@@ -1283,7 +1314,7 @@ export default function Admin() {
                   <tr className="border-b border-slate-200/80 text-slate-600 text-[11px] uppercase tracking-wider bg-slate-50/90 font-bold">
                     <th className="py-3.5 px-4">Emp ID</th>
                     <th className="py-3.5 px-4">Employee</th>
-                    <th className="py-3.5 px-4">Department</th>
+                    <th className="py-3.5 px-4">Shift Slot</th>
                     <th className="py-3.5 px-4">Status</th>
                     <th className="py-3.5 px-4">Clock-In (IST)</th>
                     <th className="py-3.5 px-4">Clock-Out (IST)</th>
@@ -1312,7 +1343,12 @@ export default function Admin() {
                         <p className="text-[11px] text-slate-500 font-mono">{u.email}</p>
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 font-medium">
-                        {u.department || 'General'}
+                        <div className="flex flex-col">
+                          <span className="font-mono text-xs font-semibold text-slate-700">
+                            {formatShiftSlot(u.slot_in_time, u.slot_out_time)}
+                          </span>
+                          <span className="text-[10px] text-slate-400">{u.department || 'General'}</span>
+                        </div>
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1328,7 +1364,12 @@ export default function Admin() {
                           </span>
                           {u.is_late_start && (
                             <span className="clay-pill px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800 border-amber-200">
-                              Late Start
+                              {u.late_minutes != null ? `Late (${u.late_minutes}m)` : 'Late Start'}
+                            </span>
+                          )}
+                          {u.is_early_going && (
+                            <span className="clay-pill px-2 py-0.5 text-[10px] font-bold bg-purple-100 text-purple-800 border-purple-200">
+                              {u.early_going_minutes != null ? `Early (${u.early_going_minutes}m)` : 'Early Finish'}
                             </span>
                           )}
                           {u.is_missing_clockout && (
@@ -1459,14 +1500,18 @@ export default function Admin() {
                 <thead>
                   <tr className="border-b border-slate-200/80 bg-slate-50/50">
                     <th className="py-3 px-4 font-bold text-slate-600 uppercase tracking-wider">Employee ID</th>
-                    <th className="py-3 px-4 font-bold text-slate-600 uppercase tracking-wider">Employee Name</th>
+                    <th className="py-3 px-4 font-bold text-slate-600 uppercase tracking-wider">Employee Name & Shift</th>
                     <th className="py-3 px-4 font-bold text-slate-600 uppercase tracking-wider text-center">
                       Late Arrivals
-                      <span className="block text-[10px] font-normal text-slate-400 lowercase">clock-in &gt; 10:35 AM IST</span>
+                      <span className="block text-[10px] font-normal text-slate-400 lowercase">per assigned slot</span>
                     </th>
                     <th className="py-3 px-4 font-bold text-slate-600 uppercase tracking-wider text-center">
-                      Days Completed 9 Hours
-                      <span className="block text-[10px] font-normal text-slate-400 lowercase">&ge; 9h work (excl. breaks)</span>
+                      Early Goings
+                      <span className="block text-[10px] font-normal text-slate-400 lowercase">left before slot end</span>
+                    </th>
+                    <th className="py-3 px-4 font-bold text-slate-600 uppercase tracking-wider text-center">
+                      Days Completed 8 Hours
+                      <span className="block text-[10px] font-normal text-slate-400 lowercase">&ge; 8h work (excl. breaks)</span>
                     </th>
                     <th className="py-3 px-4 font-bold text-slate-600 uppercase tracking-wider text-right">View Details</th>
                   </tr>
@@ -1475,7 +1520,7 @@ export default function Admin() {
                   {filteredMonthlyEmployees.map((emp: any) => (
                     <tr
                       key={emp.user_id}
-                      onClick={() => handleOpenEmployeeMonthlyDetails(emp, 'all')}
+                      onClick={() => setSelectedDetailEmployee(emp)}
                       className="hover:bg-indigo-50/30 transition-colors cursor-pointer group"
                     >
                       <td className="py-3.5 px-4 font-mono font-semibold text-slate-700">
@@ -1488,6 +1533,9 @@ export default function Admin() {
                           </span>
                           <span className="text-[11px] text-slate-400">
                             {emp.department} • {emp.designation}
+                          </span>
+                          <span className="text-[10px] text-indigo-600 font-mono font-medium">
+                            Slot: {emp.shift_display || formatShiftSlot(emp.slot_in_time, emp.slot_out_time)}
                           </span>
                         </div>
                       </td>
@@ -1513,6 +1561,23 @@ export default function Admin() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            handleOpenEmployeeMonthlyDetails(emp, 'all');
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold transition ${
+                            (emp.early_goings_count || 0) > 0
+                              ? 'bg-purple-50 text-purple-800 border border-purple-200/80 hover:bg-purple-100'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          <Clock size={12} className={(emp.early_goings_count || 0) > 0 ? 'text-purple-600' : 'text-slate-400'} />
+                          <span>{emp.early_goings_count || 0} {(emp.early_goings_count || 0) === 1 ? 'day' : 'days'}</span>
+                        </button>
+                      </td>
+                      <td className="py-3.5 px-4 text-center">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
                             handleOpenEmployeeMonthlyDetails(emp, 'nine_hours');
                           }}
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold transition ${
@@ -1526,16 +1591,23 @@ export default function Admin() {
                         </button>
                       </td>
                       <td className="py-3.5 px-4 text-right">
-                        <span className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 group-hover:text-indigo-800 transition">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedDetailEmployee(emp);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition cursor-pointer"
+                        >
                           <span>View Details</span>
                           <ChevronRight size={14} className="group-hover:translate-x-0.5 transition-transform" />
-                        </span>
+                        </button>
                       </td>
                     </tr>
                   ))}
                   {!loadingAdminMonthlyAttendance && filteredMonthlyEmployees.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="py-12 text-center text-slate-400">
+                      <td colSpan={6} className="py-12 text-center text-slate-400">
                         <Users size={32} className="mx-auto mb-2 text-slate-300" />
                         <p className="font-bold text-slate-700 text-sm">No employee monthly attendance found.</p>
                         <p className="text-xs text-slate-400 mt-1">Try adjusting your search query or department filter.</p>
@@ -1563,12 +1635,13 @@ export default function Admin() {
                 </span>
               </div>
               <div className="text-slate-400">
-                9-hour completion counts valid work time (&ge; 9h), excluding breaks and post-sign-out duration.
+                8-hour completion counts valid work time (&ge; 8h), excluding breaks and post-sign-out duration.
               </div>
             </div>
           </div>
         )}
       </div>
+      )
     )}
 
         {/* TAB: PROJECT & TASK PROGRESS */}
@@ -2411,6 +2484,7 @@ export default function Admin() {
                       <th className="py-3 px-3.5">Name & Email</th>
                       <th className="py-3 px-3.5">Department</th>
                       <th className="py-3 px-3.5">Designation / Position</th>
+                      <th className="py-3 px-3.5">Shift Slot</th>
                       <th className="py-3 px-3.5">Access Role</th>
                       <th className="py-3 px-3.5">Approval</th>
                       <th className="py-3 px-3.5">Status</th>
@@ -2445,6 +2519,17 @@ export default function Admin() {
                           ) : (
                             <span className="text-slate-400 text-xs italic">Unspecified</span>
                           )}
+                        </td>
+                        <td className="py-3.5 px-3.5">
+                          <div className="flex flex-col gap-0.5">
+                            <span className="font-mono font-bold text-slate-800 text-[11px] flex items-center gap-1">
+                              <Clock size={11} className="text-indigo-600 shrink-0" />
+                              {formatShiftSlot(u.slot_in_time, u.slot_out_time)}
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-medium">
+                              Grace: {u.grace_minutes != null ? u.grace_minutes : 15}m
+                            </span>
+                          </div>
                         </td>
                         <td className="py-3.5 px-3.5">
                           <span className={`clay-pill px-2.5 py-0.5 text-[11px] font-bold ${
@@ -2701,67 +2786,6 @@ export default function Admin() {
           </div>
         )}
 
-        {/* TAB 7: SCHEDULE SETTINGS */}
-        {activeTab === 'settings' && (
-          <div className="clay-card p-6 sm:p-8 max-w-xl">
-            <div className="flex items-center gap-3 mb-2">
-              <div className="w-11 h-11 rounded-2xl clay-inset-well flex items-center justify-center text-blue-600">
-                <SettingsIcon size={20} />
-              </div>
-              <div>
-                <h3 className="text-lg font-bold text-slate-900">Workday Schedule Settings</h3>
-                <p className="text-xs text-slate-500 font-medium">
-                  Configure daily business hours to compute employee late starts and punctuality metrics.
-                </p>
-              </div>
-            </div>
-
-            <form onSubmit={handleSaveSettings} className="space-y-4 mt-6">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Office Start Time (IST)
-                </label>
-                <input
-                  type="time"
-                  value={settingsForm.work_start_time}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, work_start_time: e.target.value })}
-                  className="clay-input w-full font-mono text-sm"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Office End Time (IST)
-                </label>
-                <input
-                  type="time"
-                  value={settingsForm.work_end_time}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, work_end_time: e.target.value })}
-                  className="clay-input w-full font-mono text-sm"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  System Timezone
-                </label>
-                <input
-                  type="text"
-                  disabled
-                  value={settingsForm.timezone}
-                  className="clay-input w-full bg-slate-100/70 text-slate-500 cursor-not-allowed font-mono text-sm"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="mt-4 clay-btn clay-btn-primary px-6 py-2.5 text-sm font-bold"
-              >
-                Save Schedule Settings
-              </button>
-            </form>
-          </div>
-        )}
       </main>
       </div>
 
@@ -2896,6 +2920,85 @@ export default function Admin() {
                 </div>
               )}
 
+              {/* Individual Shift Timing Slot & Grace Period */}
+              <div className="p-3.5 bg-slate-50/90 rounded-2xl border border-slate-200/80 space-y-3">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <Clock size={13} className="text-indigo-600" />
+                    <span>Assigned Shift Slot & Timings</span>
+                  </label>
+                  <span className="text-[10px] font-semibold text-slate-400">Used for Late & Early Tracking</span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Shift Preset</label>
+                  <select
+                    value={shiftPreset}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setShiftPreset(val);
+                      const match = SHIFT_PRESETS.find(p => p.id === val);
+                      if (match && match.id !== 'CUSTOM') {
+                        setUserFormData(prev => ({
+                          ...prev,
+                          slot_in_time: match.inTime,
+                          slot_out_time: match.outTime,
+                        }));
+                      }
+                    }}
+                    className="clay-input w-full text-xs font-medium cursor-pointer"
+                  >
+                    {SHIFT_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>{p.label}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">In-Time Slot (IST)</label>
+                    <input
+                      type="time"
+                      required
+                      value={userFormData.slot_in_time}
+                      onChange={(e) => {
+                        setUserFormData(prev => ({ ...prev, slot_in_time: e.target.value }));
+                        setShiftPreset('CUSTOM');
+                      }}
+                      className="clay-input w-full text-xs font-mono font-medium"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Out-Time Slot (IST)</label>
+                    <input
+                      type="time"
+                      required
+                      value={userFormData.slot_out_time}
+                      onChange={(e) => {
+                        setUserFormData(prev => ({ ...prev, slot_out_time: e.target.value }));
+                        setShiftPreset('CUSTOM');
+                      }}
+                      className="clay-input w-full text-xs font-mono font-medium"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Grace Period (mins)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={120}
+                      value={userFormData.grace_minutes}
+                      onChange={(e) => setUserFormData(prev => ({ ...prev, grace_minutes: parseInt(e.target.value, 10) || 0 }))}
+                      className="clay-input w-full text-xs font-mono font-medium"
+                      placeholder="15"
+                    />
+                  </div>
+                </div>
+                <p className="text-[10px] text-slate-500 leading-normal">
+                  Clock-in after In-Time + Grace Period is flagged as Late. Clock-out before Out-Time is flagged as Early Going.
+                </p>
+              </div>
+
               {/* 2. Access Role & Password */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2904,15 +3007,22 @@ export default function Admin() {
                   </label>
                   <select
                     value={userFormData.role}
+                    disabled={editUserData && editUserData.id === currentUser?.id}
                     onChange={(e) => setUserFormData({ ...userFormData, role: e.target.value })}
-                    className="clay-input w-full text-sm cursor-pointer font-medium"
+                    className="clay-input w-full text-sm cursor-pointer font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <option value="EMPLOYEE">Employee</option>
                     <option value="ADMIN">Admin</option>
                   </select>
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Admin grants administrative access; independent of job function.
-                  </p>
+                  {editUserData && editUserData.id === currentUser?.id ? (
+                    <p className="text-[10px] text-indigo-600 mt-1 font-semibold">
+                      Your active Admin account cannot be demoted to Employee.
+                    </p>
+                  ) : (
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      Admin grants administrative access; independent of job function.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label htmlFor="user-form-password" className="block text-xs font-bold text-slate-700 mb-1">
@@ -2987,6 +3097,15 @@ export default function Admin() {
                 <p className="text-xs text-slate-500 font-medium mt-1">
                   {selectedEmployeeMonthlyDetails.department} • {selectedEmployeeMonthlyDetails.designation} • {adminMonthlyAttendanceData?.month_name || `${new Date(adminAttendanceYear, adminAttendanceMonth - 1).toLocaleString('en-US', { month: 'long', year: 'numeric' })}`}
                 </p>
+                <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                  <span className="clay-pill px-2.5 py-0.5 text-[11px] font-bold bg-indigo-50 text-indigo-700 border-indigo-200 flex items-center gap-1">
+                    <Clock size={11} />
+                    Shift Slot: {selectedEmployeeMonthlyDetails.shift_display || formatShiftSlot(selectedEmployeeMonthlyDetails.slot_in_time, selectedEmployeeMonthlyDetails.slot_out_time)}
+                  </span>
+                  <span className="clay-pill px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-600 border-slate-200">
+                    Grace: {selectedEmployeeMonthlyDetails.grace_minutes ?? 15} mins
+                  </span>
+                </div>
               </div>
               <button
                 onClick={() => setShowEmployeeMonthlyModal(false)}
@@ -3025,13 +3144,13 @@ export default function Admin() {
                 }`}
               >
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-emerald-800">Completed 9 Hours</span>
+                  <span className="text-xs font-semibold text-emerald-800">Completed 8 Hours</span>
                   <CheckCircle2 size={15} className="text-emerald-600" />
                 </div>
                 <p className="text-2xl font-black text-emerald-900 mt-1">
-                  {selectedEmployeeMonthlyDetails.completed_9_hours_count} <span className="text-xs font-medium text-emerald-700">days</span>
+                  {selectedEmployeeMonthlyDetails.completed_8_hours_count ?? selectedEmployeeMonthlyDetails.completed_9_hours_count} <span className="text-xs font-medium text-emerald-700">days</span>
                 </p>
-                <p className="text-[10px] text-emerald-700/80 mt-0.5 font-medium">&ge; 9 hours tracked work time</p>
+                <p className="text-[10px] text-emerald-700/80 mt-0.5 font-medium">&ge; 8 hours tracked work time</p>
               </div>
 
               <div 
@@ -3086,9 +3205,9 @@ export default function Admin() {
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                 }`}
               >
-                <span>9 Hours Completed</span>
+                <span>8 Hours Completed</span>
                 <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${monthlyDetailTab === 'nine_hours' ? 'bg-emerald-700 text-white' : 'bg-emerald-100 text-emerald-800'}`}>
-                  {selectedEmployeeMonthlyDetails.completed_9_hours_count}
+                  {selectedEmployeeMonthlyDetails.completed_8_hours_count ?? selectedEmployeeMonthlyDetails.completed_9_hours_count}
                 </span>
               </button>
             </div>
@@ -3099,11 +3218,13 @@ export default function Admin() {
                 <thead className="sticky top-0 bg-slate-50/95 backdrop-blur-xs z-10">
                   <tr className="border-b border-slate-200/80">
                     <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Date</th>
+                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Shift Slot</th>
                     <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">First Clock-in</th>
                     <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Final Clock-out</th>
                     <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Work Time</th>
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider text-center">Late / On Time</th>
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider text-center">9 Hours Completed</th>
+                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider text-center">Timing Status</th>
+                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider text-center">8 Hours Completed</th>
+                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Remarks</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -3119,6 +3240,9 @@ export default function Admin() {
                             return d.date;
                           }
                         })()}
+                      </td>
+                      <td className="py-3 px-3.5 font-mono text-[11px] text-slate-600 font-medium">
+                        {d.shift_display || formatShiftSlot(selectedEmployeeMonthlyDetails.slot_in_time, selectedEmployeeMonthlyDetails.slot_out_time)}
                       </td>
                       <td className="py-3 px-3.5 font-mono text-slate-700">
                         {d.first_clock_in || '-'}
@@ -3142,20 +3266,27 @@ export default function Admin() {
                         {d.work_duration_formatted || '-'}
                       </td>
                       <td className="py-3 px-3.5 text-center">
-                        {d.is_late ? (
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                            Late
-                          </span>
-                        ) : d.has_record ? (
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                            On Time
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">-</span>
-                        )}
+                        <div className="flex flex-col items-center gap-1">
+                          {d.is_late ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                              {d.late_minutes != null ? `Late (${d.late_minutes}m)` : 'Late'}
+                            </span>
+                          ) : d.has_record ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              On Time
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">-</span>
+                          )}
+                          {d.is_early_going && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                              {d.early_going_minutes != null ? `Early (${d.early_going_minutes}m)` : 'Early Going'}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-3.5 text-center">
-                        {d.completed_9_hours ? (
+                        {(d.completed_8_hours ?? d.completed_9_hours) ? (
                           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
                             Yes
                           </span>
@@ -3165,11 +3296,20 @@ export default function Admin() {
                           <span className="text-slate-400">-</span>
                         )}
                       </td>
+                      <td className="py-3 px-3.5 text-slate-600 text-xs">
+                        {d.remarks ? (
+                          <span className="clay-pill px-2 py-0.5 text-[10px] font-medium bg-slate-100 text-slate-700">
+                            {d.remarks}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                   {filteredEmployeeDetailDays.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-400">
+                      <td colSpan={8} className="py-8 text-center text-slate-400">
                         <Calendar size={24} className="mx-auto mb-1 text-slate-300" />
                         <p className="font-semibold text-slate-600 text-xs">No days match this filter for {adminMonthlyAttendanceData?.month_name}.</p>
                       </td>

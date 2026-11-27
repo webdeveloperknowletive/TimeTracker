@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { 
   Calendar, ChevronLeft, ChevronRight, Save, Download, 
   FileSpreadsheet, ArrowLeft, Search, CheckCircle, 
-  AlertCircle, ShieldCheck, UserCheck, Briefcase
+  AlertCircle, ShieldCheck, UserCheck, Briefcase, Clock
 } from 'lucide-react';
 import api from '../lib/api';
 import { formatHumanReadableDuration } from '../utils/formatters';
@@ -497,7 +497,15 @@ export default function MonthlyTimesheet() {
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-500 font-medium">{employee.email} • {employee.department}</p>
+              <p className="text-xs text-slate-500 font-medium">
+                {employee.email} • {employee.department}
+                {employee.shift_display && (
+                  <span className="ml-2 font-mono text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                    <Clock size={11} />
+                    {employee.shift_display}
+                  </span>
+                )}
+              </p>
             </div>
           </div>
 
@@ -524,7 +532,7 @@ export default function MonthlyTimesheet() {
                   <th className="py-3.5 px-3 text-right min-w-[110px]">Work Time</th>
                   <th className="py-3.5 px-3 text-right min-w-[100px]">Break Time</th>
                   <th className="py-3.5 px-3 text-right min-w-[110px]">Req. Hours</th>
-                  <th className="py-3.5 px-3 text-center min-w-[120px]">9H Status</th>
+                  <th className="py-3.5 px-3 text-center min-w-[120px]">8H Status</th>
                   <th className="py-3.5 px-3 text-right min-w-[110px]">Shortfall/Extra</th>
                   <th className="py-3.5 px-3 text-center min-w-[110px]">Record Status</th>
                   <th className="py-3.5 px-3 text-center w-20">Save</th>
@@ -592,8 +600,8 @@ export default function MonthlyTimesheet() {
                         <div className="flex items-center gap-1.5">
                           <span>{row.start_time}</span>
                           {row.is_late_start && (
-                            <span className="clay-pill clay-pill-warning text-[10px] py-0 px-1.5" title="Late start after 10:00 AM">
-                              Late
+                            <span className="clay-pill clay-pill-warning text-[10px] py-0 px-1.5" title={`Late start (${row.late_minutes}m past schedule)`}>
+                              {row.late_minutes != null ? `Late (${row.late_minutes}m)` : 'Late'}
                             </span>
                           )}
                         </div>
@@ -601,7 +609,14 @@ export default function MonthlyTimesheet() {
 
                       {/* End Time (Read-only, Server-recorded) */}
                       <td className="py-3 px-3 font-mono text-xs text-slate-700 font-medium">
-                        {row.end_time}
+                        <div className="flex items-center gap-1.5">
+                          <span>{row.end_time}</span>
+                          {row.is_early_going && (
+                            <span className="clay-pill text-[10px] py-0 px-1.5 bg-purple-100 text-purple-800 border-purple-200" title={`Early going (${row.early_going_minutes}m before scheduled out-time)`}>
+                              {row.early_going_minutes != null ? `Early (${row.early_going_minutes}m)` : 'Early'}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Total Day Time */}
@@ -621,10 +636,10 @@ export default function MonthlyTimesheet() {
                       
                       {/* Req. Hours */}
                       <td className="py-3 px-3 font-mono text-xs text-right text-slate-500 font-medium">
-                        {row.required_hours_str || '09:00:00'}
+                        {row.required_hours_str || '08:00:00'}
                       </td>
                       
-                      {/* 9H Status */}
+                      {/* 8H Status */}
                       <td className="py-3 px-3 text-center">
                         <span className={`clay-pill text-[10px] py-0.5 px-2 ${
                           row.completion_status === 'Completed' ? 'clay-pill-success' : 
@@ -643,16 +658,23 @@ export default function MonthlyTimesheet() {
                         ) : '-'}
                       </td>
 
-                      {/* Record Status */}
+                      {/* Record Status & Remarks */}
                       <td className="py-3 px-3 text-center">
-                        <span className={`clay-pill text-[10px] py-0.5 px-2.5 ${
-                          row.status === 'Completed' ? 'clay-pill-success' :
-                          row.status === 'In Progress' ? 'clay-pill-indigo' :
-                          row.status === 'Missing Clock-out' ? 'clay-pill-danger' :
-                          'clay-pill-neutral'
-                        }`}>
-                          {row.status}
-                        </span>
+                        <div className="flex flex-col items-center gap-0.5">
+                          <span className={`clay-pill text-[10px] py-0.5 px-2.5 ${
+                            row.status === 'Completed' ? 'clay-pill-success' :
+                            row.status === 'In Progress' ? 'clay-pill-indigo' :
+                            row.status === 'Missing Clock-out' ? 'clay-pill-danger' :
+                            'clay-pill-neutral'
+                          }`}>
+                            {row.status}
+                          </span>
+                          {row.remarks && row.remarks !== 'Absent / No Record' && (
+                            <span className="text-[10px] text-slate-400 font-medium truncate max-w-[120px]" title={row.remarks}>
+                              {row.remarks}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Save Action */}

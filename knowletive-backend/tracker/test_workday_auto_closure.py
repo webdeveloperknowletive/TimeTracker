@@ -238,38 +238,39 @@ class WorkdayAutoClosureTests(TestCase):
     def test_nine_hours_completed_excludes_breaks_at_cutoff(self):
         """
         10:30 AM to 7:30 PM is 9 elapsed hours.
-        - Without breaks: 9 hours work -> Completed 9 Hours = True.
-        - With 30m break: 8.5 hours work -> Completed 9 Hours = False.
+        - Without breaks: 9 hours work -> Completed Workday = True.
+        - With 1.5h break: 7.5 hours work -> Completed Workday = False (< 8h required).
         """
-        # User 1: worked 10:30 to 19:30 without breaks
+        # User 1: worked 10:30 to 19:30 without breaks (9h work >= 8h)
         t_start = datetime(2026, 11, 7, 10, 30, 0, tzinfo=IST_TZ)
         t_cutoff = datetime(2026, 11, 7, 19, 30, 0, tzinfo=IST_TZ)
         storage.record_event(self.user.id, "START_WORK", timestamp=t_start)
         storage.record_event(self.user.id, "END_WORK", timestamp=t_cutoff)
 
-        # User 2: took a 30 min break from 13:00 to 13:30
+        # User 2: took a 1.5 hour break from 13:00 to 14:30 (7.5h work < 8h)
         user2 = User.objects.create_user(
-            username="emp_with_break",
-            email="emp_with_break@knowletive.com",
+            username="emp_with_long_break",
+            email="emp_with_long_break@knowletive.com",
             password="TestPassword123!",
             role="EMPLOYEE",
             employee_id="EMP_CLOSE_02"
         )
         storage.record_event(user2.id, "START_WORK", timestamp=t_start)
         storage.record_event(user2.id, "START_BREAK", timestamp=datetime(2026, 11, 7, 13, 0, 0, tzinfo=IST_TZ))
-        storage.record_event(user2.id, "RESUME_WORK", timestamp=datetime(2026, 11, 7, 13, 30, 0, tzinfo=IST_TZ))
+        storage.record_event(user2.id, "RESUME_WORK", timestamp=datetime(2026, 11, 7, 14, 30, 0, tzinfo=IST_TZ))
         storage.record_event(user2.id, "END_WORK", timestamp=t_cutoff)
 
         set_mock_ist_time(t_cutoff)
 
-        # Check User 1 monthly summary
+        # Check User 1 monthly summary (9h >= 8h -> completed)
         res1 = self.client.get('/api/attendance/monthly-summary/')
         d1 = res1.json()
         today_row1 = next(d for d in d1['days'] if d['date'] == '2026-11-07')
         self.assertTrue(today_row1['completed_9_hours'])
-        self.assertEqual(d1['completed_9_hours_count'], 1)
+        self.assertTrue(today_row1['completed_8_hours'])
+        self.assertEqual(d1['completed_8_hours_count'], 1)
 
-        # Check User 2 monthly summary (using admin client to query user2)
+        # Check User 2 monthly summary (using admin client to query user2: 7.5h < 8h -> not completed)
         admin_user = User.objects.create_user(
             username="admin_qa",
             email="admin_qa@knowletive.com",
@@ -283,5 +284,6 @@ class WorkdayAutoClosureTests(TestCase):
         res2 = admin_client.get(f'/api/attendance/monthly-summary/?user_id={user2.id}')
         d2 = res2.json()
         today_row2 = next(d for d in d2['days'] if d['date'] == '2026-11-07')
-        self.assertFalse(today_row2['completed_9_hours']) # 8.5h work < 9h work
-        self.assertEqual(d2['completed_9_hours_count'], 0)
+        self.assertFalse(today_row2['completed_9_hours']) # 7.5h work < 8h work
+        self.assertFalse(today_row2['completed_8_hours'])
+        self.assertEqual(d2['completed_8_hours_count'], 0)

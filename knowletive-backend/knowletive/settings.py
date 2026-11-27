@@ -158,12 +158,18 @@ else:
             "DATABASE_URL must be configured in the environment."
         )
 
+    parsed_db = dj_database_url.parse(
+        DATABASE_URL,
+        conn_max_age=600,
+        conn_health_checks=True,
+    )
+    if parsed_db.get("ENGINE") == "django.db.backends.sqlite3" and parsed_db.get("NAME"):
+        db_name = parsed_db["NAME"]
+        if not os.path.isabs(db_name):
+            parsed_db["NAME"] = str(BASE_DIR / db_name)
+
     DATABASES = {
-        "default": dj_database_url.parse(
-            DATABASE_URL,
-            conn_max_age=600,
-            conn_health_checks=True,
-        )
+        "default": parsed_db
     }
 
 

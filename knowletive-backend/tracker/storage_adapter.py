@@ -4,7 +4,7 @@ import threading
 from datetime import datetime, timezone
 import zoneinfo
 from django.db.models import Q
-from .models import TimeEvent, TaskLog, TimesheetEntry, AuditLog, SystemSettings
+from .models import User, TimeEvent, TaskLog, TimesheetEntry, AuditLog, SystemSettings
 
 IST_TZ = zoneinfo.ZoneInfo("Asia/Kolkata")
 
@@ -134,21 +134,34 @@ class TimeEventStorage:
             user_id = int(user_id)
             entry_id = str(uuid.uuid4())
             now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            
+            u = User.objects.filter(id=user_id).first()
+            in_slot = getattr(u, 'slot_in_time', '') or '' if u else ''
+            out_slot = getattr(u, 'slot_out_time', '') or '' if u else ''
+            grace = getattr(u, 'grace_minutes', 15) if (u and getattr(u, 'grace_minutes', None) is not None) else 15
+
             entry = TimesheetEntry.objects.filter(user_id=user_id, date=work_date).first()
             if entry:
                 entry.project_name = project_name
                 entry.task_name = task_name
                 entry.work_description = work_description
+                if not entry.slot_in_time and in_slot:
+                    entry.slot_in_time = in_slot
+                    entry.slot_out_time = out_slot
+                    entry.grace_minutes = grace
                 entry.save()
                 entry_id = entry.entry_id
             else:
-                TimesheetEntry.objects.create(
+                entry = TimesheetEntry.objects.create(
                     entry_id=entry_id,
                     user_id=user_id,
                     date=work_date,
                     project_name=project_name,
                     task_name=task_name,
-                    work_description=work_description
+                    work_description=work_description,
+                    slot_in_time=in_slot,
+                    slot_out_time=out_slot,
+                    grace_minutes=grace
                 )
             self.log_audit(
                 action="TIMESHEET_ENTRY_SAVED", actor=updated_by,
@@ -157,8 +170,40 @@ class TimeEventStorage:
             return {
                 'entry_id': entry_id, 'user_id': user_id, 'date': work_date,
                 'project_name': project_name, 'task_name': task_name,
-                'work_description': work_description, 'updated_at': now_iso
+                'work_description': work_description, 'updated_at': now_iso,
+                'slot_in_time': entry.slot_in_time or in_slot,
+                'slot_out_time': entry.slot_out_time or out_slot,
+                'grace_minutes': entry.grace_minutes if entry.grace_minutes is not None else grace
             }
+
+    def ensure_attendance_slot_snapshot(self, user_id, work_date):
+        with self._lock:
+            user_id = int(user_id)
+            u = User.objects.filter(id=user_id).first()
+            if not u:
+                return None
+            in_slot = getattr(u, 'slot_in_time', '') or ''
+            out_slot = getattr(u, 'slot_out_time', '') or ''
+            grace = getattr(u, 'grace_minutes', 15) if getattr(u, 'grace_minutes', None) is not None else 15
+
+            entry = TimesheetEntry.objects.filter(user_id=user_id, date=work_date).first()
+            if entry:
+                if not entry.slot_in_time and (in_slot or out_slot):
+                    entry.slot_in_time = in_slot
+                    entry.slot_out_time = out_slot
+                    entry.grace_minutes = grace
+                    entry.save(update_fields=['slot_in_time', 'slot_out_time', 'grace_minutes'])
+                return entry
+            else:
+                entry = TimesheetEntry.objects.create(
+                    entry_id=str(uuid.uuid4()),
+                    user_id=user_id,
+                    date=work_date,
+                    slot_in_time=in_slot,
+                    slot_out_time=out_slot,
+                    grace_minutes=grace
+                )
+                return entry
 
     def get_timesheet_entries_for_month(self, user_id, year, month):
         with self._lock:
