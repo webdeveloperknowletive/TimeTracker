@@ -790,97 +790,125 @@ export default function RechartsAnalyticsDashboard({
                 </div>
 
                 {isAdmin ? (
-                  // Admin View: Recharts Horizontal Bar Chart of Employees
+                  // Admin View: Recharts Horizontal Bar Chart of Employees with internal vertical scroll
                   data.by_employee.length === 0 ? (
                     <p className="text-xs text-slate-400 italic py-8 text-center">No employee records in this window.</p>
                   ) : (
-                    <div className="h-64 w-full pt-1">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart
-                          layout="vertical"
-                          data={data.by_employee.slice(0, 6)}
-                          margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
-                        >
-                          <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
-                          <XAxis type="number" stroke="#94a3b8" fontSize={11} tickFormatter={(v) => `${v}h`} />
-                          <YAxis
-                            type="category"
-                            dataKey="employee_name"
-                            stroke="#64748b"
-                            fontSize={11}
-                            tickLine={false}
-                            axisLine={false}
-                            width={90}
-                          />
-                          <Tooltip
-                            content={({ active, payload }) => {
-                              if (!active || !payload || !payload.length) return null;
-                              const e = payload[0].payload as EmployeeBreakdownItem;
-                              return (
-                                <div className="bg-slate-900 text-white p-2.5 rounded-xl shadow-xl text-xs space-y-1">
-                                  <p className="font-bold text-blue-300">
-                                    {e.employee_name} [{e.employee_id}]
-                                  </p>
-                                  <p className="text-slate-300 text-[11px]">{e.department}</p>
-                                  <div className="flex justify-between gap-3 pt-1 border-t border-slate-700">
-                                    <span>Work Hours:</span>
-                                    <span className="font-mono text-emerald-400 font-bold">{formatHumanReadableDuration(e.work_seconds || Math.round((e.work_hours || 0) * 3600))}</span>
+                    <div
+                      className="h-64 w-full overflow-y-auto overflow-x-hidden pr-1.5 pt-1 overscroll-contain"
+                      style={{
+                        scrollbarWidth: 'thin',
+                        scrollbarColor: '#cbd5e1 transparent',
+                      }}
+                    >
+                      <div
+                        style={{
+                          height: `${Math.max(256, data.by_employee.length * 44)}px`,
+                          width: '100%',
+                        }}
+                      >
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            layout="vertical"
+                            data={data.by_employee}
+                            margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
+                            <XAxis type="number" stroke="#94a3b8" fontSize={11} tickFormatter={(v) => `${v}h`} />
+                            <YAxis
+                              type="category"
+                              dataKey="employee_name"
+                              stroke="#64748b"
+                              fontSize={11}
+                              tickLine={false}
+                              axisLine={false}
+                              width={90}
+                              interval={0}
+                            />
+                            <Tooltip
+                              content={({ active, payload }) => {
+                                if (!active || !payload || !payload.length) return null;
+                                const e = payload[0].payload as EmployeeBreakdownItem;
+                                return (
+                                  <div className="bg-slate-900 text-white p-2.5 rounded-xl shadow-xl text-xs space-y-1">
+                                    <p className="font-bold text-blue-300">
+                                      {e.employee_name} [{e.employee_id}]
+                                    </p>
+                                    <p className="text-slate-300 text-[11px]">{e.department}</p>
+                                    <div className="flex justify-between gap-3 pt-1 border-t border-slate-700">
+                                      <span>Work Hours:</span>
+                                      <span className="font-mono text-emerald-400 font-bold">{formatHumanReadableDuration(e.work_seconds || Math.round((e.work_hours || 0) * 3600))}</span>
+                                    </div>
+                                    <div className="flex justify-between gap-3">
+                                      <span>Share:</span>
+                                      <span className="font-mono text-blue-300">{e.percentage}%</span>
+                                    </div>
                                   </div>
-                                  <div className="flex justify-between gap-3">
-                                    <span>Share:</span>
-                                    <span className="font-mono text-blue-300">{e.percentage}%</span>
-                                  </div>
-                                </div>
-                              );
-                            }}
-                          />
-                          <Bar dataKey="work_hours" fill="#2563eb" radius={[0, 6, 6, 0]} maxBarSize={18} name="Work Hours" />
-                        </BarChart>
-                      </ResponsiveContainer>
+                                );
+                              }}
+                            />
+                            <Bar dataKey="work_hours" fill="#2563eb" radius={[0, 6, 6, 0]} maxBarSize={18} name="Work Hours" />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
                     </div>
                   )
                 ) : (
-                  // Employee View: Recharts Bar Chart of Tasks
+                  // Employee View: Recharts Bar Chart of Tasks with internal vertical scroll
                   data.by_task.length === 0 ? (
                     <p className="text-xs text-slate-400 italic py-8 text-center">No tasks recorded in this window.</p>
                   ) : (
-                    <div className="h-64 w-full pt-1">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart
-                          layout="vertical"
-                          data={data.by_task.slice(0, 6)}
-                          margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
-                        >
-                          <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
-                          <XAxis type="number" stroke="#94a3b8" fontSize={11} tickFormatter={(v) => `${v}h`} />
-                          <YAxis
-                            type="category"
-                            dataKey="task_name"
-                            stroke="#64748b"
-                            fontSize={11}
-                            tickLine={false}
-                            axisLine={false}
-                            width={90}
-                          />
-                          <Tooltip
-                            content={({ active, payload }) => {
-                              if (!active || !payload || !payload.length) return null;
-                              const tk = payload[0].payload as TaskBreakdownItem;
-                              return (
-                                <div className="bg-slate-900 text-white p-2.5 rounded-xl shadow-xl text-xs space-y-1">
-                                  <p className="font-bold text-indigo-300">{tk.task_name}</p>
-                                  <p className="text-slate-300 text-[11px]">Project: {tk.project_name}</p>
-                                  <div className="flex justify-between gap-3 pt-1 border-t border-slate-700">
-                                    <span>Duration:</span>
-                                    <span className="font-mono text-emerald-400 font-bold">{tk.work_duration_formatted}</span>
+                    <div
+                      className="h-64 w-full overflow-y-auto overflow-x-hidden pr-1.5 pt-1 overscroll-contain"
+                      style={{
+                        scrollbarWidth: 'thin',
+                        scrollbarColor: '#cbd5e1 transparent',
+                      }}
+                    >
+                      <div
+                        style={{
+                          height: `${Math.max(256, data.by_task.length * 44)}px`,
+                          width: '100%',
+                        }}
+                      >
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            layout="vertical"
+                            data={data.by_task}
+                            margin={{ top: 5, right: 20, left: 20, bottom: 5 }}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
+                            <XAxis type="number" stroke="#94a3b8" fontSize={11} tickFormatter={(v) => `${v}h`} />
+                            <YAxis
+                              type="category"
+                              dataKey="task_name"
+                              stroke="#64748b"
+                              fontSize={11}
+                              tickLine={false}
+                              axisLine={false}
+                              width={90}
+                              interval={0}
+                            />
+                            <Tooltip
+                              content={({ active, payload }) => {
+                                if (!active || !payload || !payload.length) return null;
+                                const tk = payload[0].payload as TaskBreakdownItem;
+                                return (
+                                  <div className="bg-slate-900 text-white p-2.5 rounded-xl shadow-xl text-xs space-y-1">
+                                    <p className="font-bold text-indigo-300">{tk.task_name}</p>
+                                    <p className="text-slate-300 text-[11px]">Project: {tk.project_name}</p>
+                                    <div className="flex justify-between gap-3 pt-1 border-t border-slate-700">
+                                      <span>Duration:</span>
+                                      <span className="font-mono text-emerald-400 font-bold">{tk.work_duration_formatted}</span>
+                                    </div>
                                   </div>
-                                </div>
-                              );
-                            }}
-                          />
-                          <Bar dataKey="work_hours" fill="#10b981" radius={[0, 6, 6, 0]} maxBarSize={18} name="Hours" />
-                        </BarChart>
-                      </ResponsiveContainer>
+                                );
+                              }}
+                            />
+                            <Bar dataKey="work_hours" fill="#10b981" radius={[0, 6, 6, 0]} maxBarSize={18} name="Hours" />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
                     </div>
                   )
                 )}
