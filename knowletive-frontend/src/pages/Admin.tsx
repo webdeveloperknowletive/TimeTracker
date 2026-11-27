@@ -2791,272 +2791,288 @@ export default function Admin() {
 
       {/* ADD / EDIT USER MODAL */}
       {showAddUserModal && (
-        <div className="clay-modal-overlay">
-          <div className="clay-modal-dialog max-w-md w-full p-6 sm:p-8">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-bold text-slate-900">
+        <div className="clay-modal-overlay overscroll-contain">
+          <div
+            className="clay-modal-dialog max-w-lg w-full flex flex-col overflow-hidden shadow-2xl"
+            style={{ maxHeight: 'min(80vh, 720px)' }}
+          >
+            {/* Modal Header (Fixed at top) */}
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200/80 flex items-center justify-between bg-white/70 backdrop-blur-xs">
+              <h3 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
                 {editUserData ? 'Edit User Details' : 'Add New User'}
               </h3>
               <button
+                type="button"
                 onClick={() => {
                   setShowAddUserModal(false);
                   setShowUserPassword(false);
                 }}
-                className="clay-btn clay-btn-secondary p-1.5 text-slate-400 hover:text-slate-700"
+                className="clay-btn clay-btn-secondary p-1.5 text-slate-400 hover:text-slate-700 transition"
               >
                 <X size={18} />
               </button>
             </div>
 
-            {editUserData && editUserData.employee_id && (
-              <div className="mb-4 p-3.5 clay-inset-well rounded-xl flex items-center justify-between text-xs">
-                <div>
-                  <span className="text-slate-700 font-bold">Permanent Employee ID</span>
-                  <p className="text-[11px] text-slate-500">Immutable across attendance logs</p>
-                </div>
-                <span className="clay-pill font-mono text-xs font-bold bg-blue-50/90 text-blue-700 border-blue-200">
-                  {editUserData.employee_id}
-                </span>
-              </div>
-            )}
+            {/* Form Container with Internal Scrollable Body and Fixed Footer */}
+            <form onSubmit={handleSaveUser} className="flex flex-col flex-1 min-h-0 overflow-hidden">
+              {/* Scrollable Form Body */}
+              <div
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-6 py-4 space-y-3"
+                style={{
+                  scrollbarWidth: 'thin',
+                  scrollbarColor: '#cbd5e1 transparent',
+                }}
+              >
+                {editUserData && editUserData.employee_id && (
+                  <div className="p-3 clay-inset-well rounded-xl flex items-center justify-between text-xs">
+                    <div>
+                      <span className="text-slate-700 font-bold">Permanent Employee ID</span>
+                      <p className="text-[11px] text-slate-500">Immutable across attendance logs</p>
+                    </div>
+                    <span className="clay-pill font-mono text-xs font-bold bg-blue-50/90 text-blue-700 border-blue-200">
+                      {editUserData.employee_id}
+                    </span>
+                  </div>
+                )}
 
-            <form onSubmit={handleSaveUser} className="space-y-3.5">
-              {!editUserData && (
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Username / Sign-in ID</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. ayush or ayush@knowletive.com"
-                    value={userFormData.username || ''}
-                    onChange={(e) => setUserFormData({ ...userFormData, username: e.target.value })}
-                    required
-                    className="clay-input w-full text-sm"
-                  />
-                </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">First Name</label>
-                  <input
-                    type="text"
-                    value={userFormData.first_name}
-                    onChange={(e) => setUserFormData({ ...userFormData, first_name: e.target.value })}
-                    required
-                    className="clay-input w-full text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Last Name</label>
-                  <input
-                    type="text"
-                    value={userFormData.last_name}
-                    onChange={(e) => setUserFormData({ ...userFormData, last_name: e.target.value })}
-                    required
-                    className="clay-input w-full text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Work Email</label>
-                <input
-                  type="email"
-                  placeholder="name@knowletive.com"
-                  value={userFormData.email}
-                  onChange={(e) => setUserFormData({ ...userFormData, email: e.target.value })}
-                  required
-                  className="clay-input w-full text-sm"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Department</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Design, Engineering"
-                  value={userFormData.department}
-                  onChange={(e) => setUserFormData({ ...userFormData, department: e.target.value })}
-                  className="clay-input w-full text-sm"
-                />
-              </div>
-
-              {/* 1. Job Function / Designation */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Job Function / Designation
-                </label>
-                <select
-                  value={designationChoice}
-                  onChange={(e) => handleDesignationChoiceChange(e.target.value)}
-                  className="clay-input w-full text-sm cursor-pointer font-medium"
-                >
-                  <option value="Software Developer">Software Developer</option>
-                  <option value="HR">HR</option>
-                  <option value="Data Analyst">Data Analyst</option>
-                  <option value="OTHER">Other — specify designation</option>
-                  <option value="">Unspecified</option>
-                </select>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Controls automatic task suggestions (Developer, HR, Analyst).
-                </p>
-              </div>
-
-              {/* Custom designation field when Other is selected */}
-              {designationChoice === 'OTHER' && (
-                <div className="animate-in fade-in-50 duration-150">
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Custom Designation <span className="text-rose-500 font-bold">* Required</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. DevOps Engineer, QA Tester, Operations..."
-                    value={customDesignation}
-                    onChange={(e) => handleCustomDesignationChange(e.target.value)}
-                    className="clay-input w-full text-sm font-medium"
-                    autoFocus
-                  />
-                </div>
-              )}
-
-              {/* Individual Shift Timing Slot & Grace Period */}
-              <div className="p-3.5 bg-slate-50/90 rounded-2xl border border-slate-200/80 space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                    <Clock size={13} className="text-indigo-600" />
-                    <span>Assigned Shift Slot & Timings</span>
-                  </label>
-                  <span className="text-[10px] font-semibold text-slate-400">Used for Late & Early Tracking</span>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Shift Preset</label>
-                  <select
-                    value={shiftPreset}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setShiftPreset(val);
-                      const match = SHIFT_PRESETS.find(p => p.id === val);
-                      if (match && match.id !== 'CUSTOM') {
-                        setUserFormData(prev => ({
-                          ...prev,
-                          slot_in_time: match.inTime,
-                          slot_out_time: match.outTime,
-                        }));
-                      }
-                    }}
-                    className="clay-input w-full text-xs font-medium cursor-pointer"
-                  >
-                    {SHIFT_PRESETS.map((p) => (
-                      <option key={p.id} value={p.id}>{p.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {!editUserData && (
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">In-Time Slot (IST)</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Username / Sign-in ID</label>
                     <input
-                      type="time"
+                      type="text"
+                      placeholder="e.g. ayush or ayush@knowletive.com"
+                      value={userFormData.username || ''}
+                      onChange={(e) => setUserFormData({ ...userFormData, username: e.target.value })}
                       required
-                      value={userFormData.slot_in_time}
-                      onChange={(e) => {
-                        setUserFormData(prev => ({ ...prev, slot_in_time: e.target.value }));
-                        setShiftPreset('CUSTOM');
-                      }}
-                      className="clay-input w-full text-xs font-mono font-medium"
+                      className="clay-input w-full text-sm py-2"
                     />
                   </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Out-Time Slot (IST)</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">First Name</label>
                     <input
-                      type="time"
+                      type="text"
+                      value={userFormData.first_name}
+                      onChange={(e) => setUserFormData({ ...userFormData, first_name: e.target.value })}
                       required
-                      value={userFormData.slot_out_time}
-                      onChange={(e) => {
-                        setUserFormData(prev => ({ ...prev, slot_out_time: e.target.value }));
-                        setShiftPreset('CUSTOM');
-                      }}
-                      className="clay-input w-full text-xs font-mono font-medium"
+                      className="clay-input w-full text-sm py-2"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Grace Period (mins)</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Last Name</label>
                     <input
-                      type="number"
-                      min={0}
-                      max={120}
-                      value={userFormData.grace_minutes}
-                      onChange={(e) => setUserFormData(prev => ({ ...prev, grace_minutes: parseInt(e.target.value, 10) || 0 }))}
-                      className="clay-input w-full text-xs font-mono font-medium"
-                      placeholder="15"
+                      type="text"
+                      value={userFormData.last_name}
+                      onChange={(e) => setUserFormData({ ...userFormData, last_name: e.target.value })}
+                      required
+                      className="clay-input w-full text-sm py-2"
                     />
                   </div>
                 </div>
-                <p className="text-[10px] text-slate-500 leading-normal">
-                  Clock-in after In-Time + Grace Period is flagged as Late. Clock-out before Out-Time is flagged as Early Going.
-                </p>
-              </div>
 
-              {/* 2. Access Role & Password */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Work Email</label>
+                  <input
+                    type="email"
+                    placeholder="name@knowletive.com"
+                    value={userFormData.email}
+                    onChange={(e) => setUserFormData({ ...userFormData, email: e.target.value })}
+                    required
+                    className="clay-input w-full text-sm py-2"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Department</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Design, Engineering"
+                    value={userFormData.department}
+                    onChange={(e) => setUserFormData({ ...userFormData, department: e.target.value })}
+                    className="clay-input w-full text-sm py-2"
+                  />
+                </div>
+
+                {/* 1. Job Function / Designation */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Access Role
+                    Job Function / Designation
                   </label>
                   <select
-                    value={userFormData.role}
-                    disabled={editUserData && editUserData.id === currentUser?.id}
-                    onChange={(e) => setUserFormData({ ...userFormData, role: e.target.value })}
-                    className="clay-input w-full text-sm cursor-pointer font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+                    value={designationChoice}
+                    onChange={(e) => handleDesignationChoiceChange(e.target.value)}
+                    className="clay-input w-full text-sm cursor-pointer font-medium py-2"
                   >
-                    <option value="EMPLOYEE">Employee</option>
-                    <option value="ADMIN">Admin</option>
+                    <option value="Software Developer">Software Developer</option>
+                    <option value="HR">HR</option>
+                    <option value="Data Analyst">Data Analyst</option>
+                    <option value="OTHER">Other — specify designation</option>
+                    <option value="">Unspecified</option>
                   </select>
-                  {editUserData && editUserData.id === currentUser?.id ? (
-                    <p className="text-[10px] text-indigo-600 mt-1 font-semibold">
-                      Your active Admin account cannot be demoted to Employee.
-                    </p>
-                  ) : (
-                    <p className="text-[10px] text-slate-400 mt-1">
-                      Admin grants administrative access; independent of job function.
-                    </p>
-                  )}
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    Controls automatic task suggestions (Developer, HR, Analyst).
+                  </p>
                 </div>
-                <div>
-                  <label htmlFor="user-form-password" className="block text-xs font-bold text-slate-700 mb-1">
-                    {editUserData ? 'New Password (optional)' : 'Password'}
-                  </label>
-                  <div className="relative flex items-center">
+
+                {/* Custom designation field when Other is selected */}
+                {designationChoice === 'OTHER' && (
+                  <div className="animate-in fade-in-50 duration-150">
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Custom Designation <span className="text-rose-500 font-bold">* Required</span>
+                    </label>
                     <input
-                      id="user-form-password"
-                      type={showUserPassword ? 'text' : 'password'}
-                      placeholder={editUserData ? 'Leave blank to keep current' : '••••••••'}
-                      value={userFormData.password}
-                      onChange={(e) => setUserFormData({ ...userFormData, password: e.target.value })}
-                      required={!editUserData}
-                      autoComplete="new-password"
-                      className="clay-input has-icon-right w-full text-sm pr-11 min-h-[44px]"
+                      type="text"
+                      required
+                      placeholder="e.g. DevOps Engineer, QA Tester, Operations..."
+                      value={customDesignation}
+                      onChange={(e) => handleCustomDesignationChange(e.target.value)}
+                      className="clay-input w-full text-sm font-medium py-2"
+                      autoFocus
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowUserPassword(!showUserPassword)}
-                      aria-label={showUserPassword ? 'Hide password' : 'Show password'}
-                      title={showUserPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-0 pr-2.5 h-full flex items-center text-slate-400 hover:text-slate-600 focus:outline-none focus:text-indigo-600 transition-colors cursor-pointer"
+                  </div>
+                )}
+
+                {/* Individual Shift Timing Slot & Grace Period */}
+                <div className="p-3 bg-slate-50/90 rounded-2xl border border-slate-200/80 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <Clock size={13} className="text-indigo-600" />
+                      <span>Assigned Shift Slot & Timings</span>
+                    </label>
+                    <span className="text-[10px] font-semibold text-slate-400">Used for Late & Early Tracking</span>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">Shift Preset</label>
+                    <select
+                      value={shiftPreset}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setShiftPreset(val);
+                        const match = SHIFT_PRESETS.find(p => p.id === val);
+                        if (match && match.id !== 'CUSTOM') {
+                          setUserFormData(prev => ({
+                            ...prev,
+                            slot_in_time: match.inTime,
+                            slot_out_time: match.outTime,
+                          }));
+                        }
+                      }}
+                      className="clay-input w-full text-xs font-medium cursor-pointer py-1.5"
                     >
-                      {showUserPassword ? (
-                        <EyeOff size={15} className="shrink-0" aria-hidden="true" />
-                      ) : (
-                        <Eye size={15} className="shrink-0" aria-hidden="true" />
-                      )}
-                    </button>
+                      {SHIFT_PRESETS.map((p) => (
+                        <option key={p.id} value={p.id}>{p.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">In-Time Slot (IST)</label>
+                      <input
+                        type="time"
+                        required
+                        value={userFormData.slot_in_time}
+                        onChange={(e) => {
+                          setUserFormData(prev => ({ ...prev, slot_in_time: e.target.value }));
+                          setShiftPreset('CUSTOM');
+                        }}
+                        className="clay-input w-full text-xs font-mono font-medium py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Out-Time Slot (IST)</label>
+                      <input
+                        type="time"
+                        required
+                        value={userFormData.slot_out_time}
+                        onChange={(e) => {
+                          setUserFormData(prev => ({ ...prev, slot_out_time: e.target.value }));
+                          setShiftPreset('CUSTOM');
+                        }}
+                        className="clay-input w-full text-xs font-mono font-medium py-1.5"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Grace Period (mins)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={120}
+                        value={userFormData.grace_minutes}
+                        onChange={(e) => setUserFormData(prev => ({ ...prev, grace_minutes: parseInt(e.target.value, 10) || 0 }))}
+                        className="clay-input w-full text-xs font-mono font-medium py-1.5"
+                        placeholder="15"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-slate-500 leading-normal">
+                    Clock-in after In-Time + Grace Period is flagged as Late. Clock-out before Out-Time is flagged as Early Going.
+                  </p>
+                </div>
+
+                {/* 2. Access Role & Password */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Access Role
+                    </label>
+                    <select
+                      value={userFormData.role}
+                      disabled={editUserData && editUserData.id === currentUser?.id}
+                      onChange={(e) => setUserFormData({ ...userFormData, role: e.target.value })}
+                      className="clay-input w-full text-sm cursor-pointer font-medium py-2 disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      <option value="EMPLOYEE">Employee</option>
+                      <option value="ADMIN">Admin</option>
+                    </select>
+                    {editUserData && editUserData.id === currentUser?.id ? (
+                      <p className="text-[10px] text-indigo-600 mt-1 font-semibold">
+                        Your active Admin account cannot be demoted to Employee.
+                      </p>
+                    ) : (
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        Admin grants administrative access; independent of job function.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label htmlFor="user-form-password" className="block text-xs font-bold text-slate-700 mb-1">
+                      {editUserData ? 'New Password (optional)' : 'Password'}
+                    </label>
+                    <div className="relative flex items-center">
+                      <input
+                        id="user-form-password"
+                        type={showUserPassword ? 'text' : 'password'}
+                        placeholder={editUserData ? 'Leave blank to keep current' : '••••••••'}
+                        value={userFormData.password}
+                        onChange={(e) => setUserFormData({ ...userFormData, password: e.target.value })}
+                        required={!editUserData}
+                        autoComplete="new-password"
+                        className="clay-input has-icon-right w-full text-sm pr-11 py-2 min-h-[40px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowUserPassword(!showUserPassword)}
+                        aria-label={showUserPassword ? 'Hide password' : 'Show password'}
+                        title={showUserPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-0 pr-2.5 h-full flex items-center text-slate-400 hover:text-slate-600 focus:outline-none focus:text-indigo-600 transition-colors cursor-pointer"
+                      >
+                        {showUserPassword ? (
+                          <EyeOff size={15} className="shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Eye size={15} className="shrink-0" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200/60">
+              {/* Fixed / Sticky Footer Buttons */}
+              <div className="shrink-0 px-6 py-3.5 bg-slate-50/80 border-t border-slate-200/80 flex items-center justify-end gap-3 backdrop-blur-xs">
                 <button
                   type="button"
                   onClick={() => {
@@ -3069,7 +3085,7 @@ export default function Admin() {
                 </button>
                 <button
                   type="submit"
-                  className="clay-btn clay-btn-primary px-4 py-2 text-xs font-bold"
+                  className="clay-btn clay-btn-primary px-5 py-2 text-xs font-bold shadow-sm"
                 >
                   Save User
                 </button>
