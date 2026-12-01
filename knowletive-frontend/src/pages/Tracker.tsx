@@ -196,14 +196,34 @@ export default function Tracker() {
   }, [monthlyAttendance, attendanceModalTab]);
 
 
+  const [projectModules, setProjectModules] = useState<Array<{ module_id: string; name: string }>>([]);
+
+  const fetchModulesForProject = async (projectName: string) => {
+    const trimmed = projectName.trim();
+    if (!trimmed) {
+      setProjectModules([]);
+      return;
+    }
+    try {
+      const res = await api.get(`/projects/modules/?project_name=${encodeURIComponent(trimmed)}`);
+      if (Array.isArray(res.data?.modules)) {
+        setProjectModules(res.data.modules);
+      }
+    } catch {
+      setProjectModules([]);
+    }
+  };
+
   // Load saved project status when entering/selecting a project
   const handleProjectNameChange = async (name: string) => {
     setTaskForm((prev) => ({ ...prev, project_name: name }));
     const trimmed = name.trim();
     if (!trimmed) {
       setTaskForm((prev) => ({ ...prev, project_status: 'JUST_STARTED' }));
+      setProjectModules([]);
       return;
     }
+    fetchModulesForProject(trimmed);
     try {
       const res = await api.get(`/employee/project-status/?project_name=${encodeURIComponent(trimmed)}`);
       if (res.data && res.data.status) {
@@ -215,6 +235,7 @@ export default function Tracker() {
   // Form states
   interface TaskFormData {
     project_name: string;
+    module_name: string;
     task_name: string;
     description: string;
     project_status: string;
@@ -223,6 +244,7 @@ export default function Tracker() {
 
   const [taskForm, setTaskForm] = useState<TaskFormData>({
     project_name: '',
+    module_name: '',
     task_name: '',
     description: '',
     project_status: 'JUST_STARTED',
@@ -231,6 +253,7 @@ export default function Tracker() {
 
   const [editTaskForm, setEditTaskForm] = useState({
     project_name: '',
+    module_name: '',
     task_name: '',
     description: '',
     project_status: 'JUST_STARTED'
@@ -529,11 +552,13 @@ export default function Tracker() {
   const handleStartWorkdayClick = () => {
     setTaskForm({
       project_name: '',
+      module_name: '',
       task_name: '',
       description: '',
       project_status: 'JUST_STARTED',
       project_task_id: ''
     });
+    setProjectModules([]);
     fetchProjectSuggestions();
     setShowStartWorkdayPrompt(true);
   };
@@ -553,6 +578,7 @@ export default function Tracker() {
       await api.post('/tracker/action/', { action: 'START_WORK', source: 'web' });
       await api.post('/tasks/start/', {
         project_name: taskForm.project_name.trim(),
+        module_name: taskForm.module_name.trim(),
         task_name: taskForm.task_name.trim(),
         description: taskForm.description.trim(),
         project_status: taskForm.project_status,
@@ -592,12 +618,13 @@ export default function Tracker() {
     try {
       await api.post('/tasks/start/', {
         project_name: taskForm.project_name.trim(),
+        module_name: taskForm.module_name.trim(),
         task_name: taskForm.task_name.trim(),
         description: taskForm.description.trim(),
         project_status: taskForm.project_status
       });
       setShowNewTaskModal(false);
-      setTaskForm({ project_name: '', task_name: '', description: '', project_status: 'JUST_STARTED', project_task_id: '' });
+      setTaskForm({ project_name: '', module_name: '', task_name: '', description: '', project_status: 'JUST_STARTED', project_task_id: '' });
       if (wasSwitching) {
         setSuccessMsg(`Switched from "${prevTaskName}" to "${taskForm.task_name.trim()}".`);
       } else {
@@ -699,10 +726,12 @@ export default function Tracker() {
     const initialStatus = task.my_project_status || 'JUST_STARTED';
     setEditTaskForm({
       project_name: task.project_name,
+      module_name: task.module_name && task.module_name !== 'Unassigned' ? task.module_name : '',
       task_name: task.task_name,
       description: task.description || '',
       project_status: initialStatus
     });
+    fetchModulesForProject(task.project_name);
     setShowEditTaskModal(true);
 
     try {
@@ -729,6 +758,7 @@ export default function Tracker() {
     try {
       await api.patch(`/tasks/${editingTask.task_log_id}/`, {
         project_name: editTaskForm.project_name.trim(),
+        module_name: editTaskForm.module_name.trim(),
         task_name: editTaskForm.task_name.trim(),
         description: editTaskForm.description.trim(),
         project_status: editTaskForm.project_status
@@ -1268,6 +1298,11 @@ export default function Tracker() {
                       <span className="clay-pill clay-pill-indigo text-[10px] py-0 px-2 truncate max-w-[200px]">
                         {activeTask.project_name}
                       </span>
+                      {activeTask.module_name && activeTask.module_name !== 'Unassigned' && (
+                        <span className="clay-pill text-[10px] py-0 px-2 bg-teal-50 text-teal-700 border border-teal-200/80 truncate max-w-[160px]">
+                          {activeTask.module_name}
+                        </span>
+                      )}
                     </div>
                     <h3 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
                       {activeTask.task_name}
@@ -1305,11 +1340,13 @@ export default function Tracker() {
                     onClick={() => {
                       setTaskForm({
                         project_name: '',
+                        module_name: '',
                         task_name: '',
                         description: '',
                         project_status: activeTask.my_project_status || 'JUST_STARTED',
                         project_task_id: ''
                       });
+                      setProjectModules([]);
                       fetchProjectSuggestions();
                       setShowNewTaskModal(true);
                     }}
@@ -1368,7 +1405,8 @@ export default function Tracker() {
                     )}
                     <button
                       onClick={() => {
-                        setTaskForm({ project_name: '', task_name: '', description: '', project_status: 'JUST_STARTED' });
+                        setTaskForm({ project_name: '', module_name: '', task_name: '', description: '', project_status: 'JUST_STARTED' });
+                        setProjectModules([]);
                         setShowNewTaskModal(true);
                       }}
                       disabled={loadingAction}
@@ -1538,6 +1576,11 @@ export default function Tracker() {
                               <span className="clay-pill clay-pill-indigo text-[10px] py-0 px-1.5 truncate max-w-[140px]">
                                 {t.project_name}
                               </span>
+                              {t.module_name && t.module_name !== 'Unassigned' && (
+                                <span className="clay-pill text-[10px] py-0 px-1.5 bg-teal-50 text-teal-700 border border-teal-200/80 truncate max-w-[130px]">
+                                  {t.module_name}
+                                </span>
+                              )}
                               <h4 className="text-xs sm:text-sm font-bold text-slate-900 truncate">{t.task_name}</h4>
                               <span className={`clay-pill text-[9px] py-0 px-1.5 ${
                                 t.status === 'COMPLETED'
@@ -1791,6 +1834,25 @@ export default function Tracker() {
                 </datalist>
               </div>
 
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                  Module Name <span className="text-slate-400 font-normal lowercase">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  list="start-module-suggestions"
+                  placeholder="Select existing module or enter module name (e.g. Auth, Billing)..."
+                  value={taskForm.module_name}
+                  onChange={(e) => setTaskForm({ ...taskForm, module_name: e.target.value })}
+                  className="clay-input w-full px-3.5 py-2.5 text-sm placeholder-slate-400 font-medium"
+                />
+                <datalist id="start-module-suggestions">
+                  {projectModules.map((m) => (
+                    <option key={m.module_id} value={m.name} />
+                  ))}
+                </datalist>
+              </div>
+
               <TaskNameSelector
                 value={taskForm.task_name}
                 onChange={(val) => setTaskForm({ ...taskForm, task_name: val })}
@@ -1888,6 +1950,25 @@ export default function Tracker() {
                 <datalist id="new-project-suggestions">
                   {existingProjects.map((p) => (
                     <option key={p.project_id} value={p.name} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                  Module Name <span className="text-slate-400 font-normal lowercase">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  list="new-module-suggestions"
+                  placeholder="Select existing module or enter module name (e.g. Auth, Analytics)..."
+                  value={taskForm.module_name}
+                  onChange={(e) => setTaskForm({ ...taskForm, module_name: e.target.value })}
+                  className="clay-input w-full px-3.5 py-2.5 text-sm placeholder-slate-400 font-medium"
+                />
+                <datalist id="new-module-suggestions">
+                  {projectModules.map((m) => (
+                    <option key={m.module_id} value={m.name} />
                   ))}
                 </datalist>
               </div>
@@ -1991,9 +2072,31 @@ export default function Tracker() {
                   type="text"
                   required
                   value={editTaskForm.project_name}
-                  onChange={(e) => setEditTaskForm({ ...editTaskForm, project_name: e.target.value })}
+                  onChange={(e) => {
+                    setEditTaskForm({ ...editTaskForm, project_name: e.target.value });
+                    fetchModulesForProject(e.target.value);
+                  }}
                   className="clay-input w-full px-3.5 py-2.5 text-sm font-medium"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                  Module Name <span className="text-slate-400 font-normal lowercase">(Optional)</span>
+                </label>
+                <input
+                  type="text"
+                  list="edit-module-suggestions"
+                  placeholder="Module name (leave blank if Unassigned)..."
+                  value={editTaskForm.module_name}
+                  onChange={(e) => setEditTaskForm({ ...editTaskForm, module_name: e.target.value })}
+                  className="clay-input w-full px-3.5 py-2.5 text-sm font-medium"
+                />
+                <datalist id="edit-module-suggestions">
+                  {projectModules.map((m) => (
+                    <option key={m.module_id} value={m.name} />
+                  ))}
+                </datalist>
               </div>
 
               <TaskNameSelector

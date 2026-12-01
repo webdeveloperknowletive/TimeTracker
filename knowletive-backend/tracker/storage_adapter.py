@@ -261,7 +261,7 @@ class TimeEventStorage:
         except Exception:
             return datetime.now(timezone.utc)
 
-    def start_task(self, user_id, project_name, task_name, description, user_email, employee_id='', employee_name='', project_task_id=None):
+    def start_task(self, user_id, project_name, task_name, description, user_email, employee_id='', employee_name='', project_task_id=None, module_name='', module_id=None):
         with self._lock:
             user_id = int(user_id)
             if not project_name or not project_name.strip(): raise ValueError("Project name is required.")
@@ -276,11 +276,17 @@ class TimeEventStorage:
                 
             task_log_id = str(uuid.uuid4())
 
-            # Find or create stable Project & ProjectTask
+            # Find or create stable Project, ProjectModule & ProjectTask
             project_id_val = None
             task_id_val = project_task_id
+            resolved_module_id = None
+            clean_mname = (module_name or '').strip()
+            if clean_mname.lower() == 'unassigned':
+                clean_mname = ''
+            resolved_module_name = clean_mname
+
             try:
-                from .models import Project, ProjectTask, WorkSession
+                from .models import Project, ProjectModule, ProjectTask, WorkSession
                 clean_pname = project_name.strip()
                 clean_tname = task_name.strip()
                 
@@ -297,6 +303,14 @@ class TimeEventStorage:
                     project.save(update_fields=['first_started_at'])
                 project_id_val = project.project_id
 
+                mod_obj = None
+                if module_id:
+                    mod_obj = ProjectModule.objects.filter(module_id=module_id, project=project).first()
+                if not mod_obj and clean_mname:
+                    mod_obj = ProjectModule.objects.filter(project=project, name__iexact=clean_mname).first()
+                    if not mod_obj:
+                        mod_obj = ProjectModule.objects.create(project=project, name=clean_mname)
+
                 if task_id_val:
                     project_task = ProjectTask.objects.filter(task_id=task_id_val, assigned_to_id=user_id).first()
                 else:
@@ -305,8 +319,13 @@ class TimeEventStorage:
                     project_task = None
 
                 if not project_task:
+                    if mod_obj:
+                        resolved_module_id = mod_obj.module_id
+                        resolved_module_name = mod_obj.name
                     project_task = ProjectTask.objects.create(
                         project=project,
+                        module=mod_obj,
+                        module_name=resolved_module_name,
                         title=clean_tname,
                         description=(description or '').strip(),
                         assigned_to_id=user_id,
@@ -314,6 +333,17 @@ class TimeEventStorage:
                         first_started_at=now_utc_dt
                     )
                 else:
+                    if mod_obj:
+                        project_task.module = mod_obj
+                        project_task.module_name = mod_obj.name
+                        resolved_module_id = mod_obj.module_id
+                        resolved_module_name = mod_obj.name
+                    else:
+                        if project_task.module:
+                            resolved_module_id = project_task.module.module_id
+                            resolved_module_name = project_task.module.name
+                        elif project_task.module_name:
+                            resolved_module_name = project_task.module_name.strip()
                     if project_task.status == 'NOT_STARTED':
                         project_task.status = 'IN_PROGRESS'
                     if not project_task.first_started_at:
@@ -344,11 +374,12 @@ class TimeEventStorage:
                 status='IN_PROGRESS', duration_seconds=0, current_segment_start=now_utc,
                 work_segments=[], created_at=now_utc, updated_at=now_utc,
                 project_id=project_id_val, project_task_id=task_id_val,
+                module_id=resolved_module_id, module_name=resolved_module_name or None,
                 is_explicit_completed=False, completed_at=None
             )
             new_task_dict = list(TaskLog.objects.filter(task_id=task_log_id).values())[0]
             new_task_dict['task_log_id'] = new_task_dict.pop('task_id')
-            self.log_audit(action="TASK_STARTED", actor=user_email, details={"task_log_id": task_log_id, "project_name": project_name.strip(), "task_name": task_name.strip(), "start_time": now_utc})
+            self.log_audit(action="TASK_STARTED", actor=user_email, details={"task_log_id": task_log_id, "project_name": project_name.strip(), "module_name": resolved_module_name or 'Unassigned', "task_name": task_name.strip(), "start_time": now_utc})
             return new_task_dict
 
     def pause_active_task(self, user_id, pause_time_iso=None):
@@ -537,7 +568,7 @@ class TimeEventStorage:
                 return t_dict
             return None
 
-    def update_task_details(self, user_id, task_log_id, project_name=None, task_name=None, description=None, user_email='employee'):
+    def update_task_details(self, user_id, task_log_id, project_name=None, task_name=None, description=None, user_email='employee', module_name=None, module_id=None):
         with self._lock:
             user_id = int(user_id)
             now_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -546,6 +577,43 @@ class TimeEventStorage:
             if project_name is not None and project_name.strip(): task.project_name = project_name.strip()
             if task_name is not None and task_name.strip(): task.task_name = task_name.strip()
             if description is not None: task.description = description.strip()
+
+            if module_name is not None or module_id is not None:
+                from .models import Project, ProjectModule, ProjectTask
+                clean_mod = (module_name or '').strip() if module_name is not None else None
+                if clean_mod and clean_mod.lower() == 'unassigned':
+                    clean_mod = ''
+                mod_obj = None
+                proj_obj = None
+                if task.project_id:
+                    proj_obj = Project.objects.filter(project_id=task.project_id).first()
+                if not proj_obj and task.project_name:
+                    proj_obj = Project.objects.filter(name__iexact=task.project_name.strip()).first()
+
+                if module_id and proj_obj:
+                    mod_obj = ProjectModule.objects.filter(module_id=module_id, project=proj_obj).first()
+                elif clean_mod and proj_obj:
+                    mod_obj = ProjectModule.objects.filter(project=proj_obj, name__iexact=clean_mod).first()
+                    if not mod_obj:
+                        mod_obj = ProjectModule.objects.create(project=proj_obj, name=clean_mod)
+
+                if mod_obj:
+                    task.module_id = mod_obj.module_id
+                    task.module_name = mod_obj.name
+                elif clean_mod == '':
+                    task.module_id = None
+                    task.module_name = None
+                elif clean_mod:
+                    task.module_id = None
+                    task.module_name = clean_mod
+
+                if task.project_task_id:
+                    pt = ProjectTask.objects.filter(task_id=task.project_task_id).first()
+                    if pt:
+                        pt.module = mod_obj
+                        pt.module_name = mod_obj.name if mod_obj else (clean_mod or '')
+                        pt.save(update_fields=['module', 'module_name', 'updated_at'])
+
             task.updated_at = now_utc
             task.save()
             t_dict = list(TaskLog.objects.filter(task_id=task.task_id).values())[0]

@@ -23,9 +23,9 @@ from openpyxl.styles import Font, PatternFill, Alignment
 
 from .models import (
     User, Invitation, Notification, TaskLog, generate_unique_employee_id,
-    Project, ProjectTask, WorkSession, TaskProgressNote, ProjectAuditHistory,
+    Project, ProjectModule, ProjectTask, WorkSession, TaskProgressNote, ProjectAuditHistory,
     TimesheetEntry, TimeEvent, EmployeeProjectStatus,
-    generate_project_id, generate_task_id, generate_session_id
+    generate_project_id, generate_module_id, generate_task_id, generate_session_id
 )
 from .storage_adapter import storage
 from .constants import (
@@ -336,16 +336,58 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
             if effective_end > current_work_start:
                 work_intervals.append((current_work_start, effective_end))
 
+    AUTO_CUTOFF_SOURCES = {'auto_cutoff', 'scheduler', 'past_cutoff_sync'}
+
     # Identify first valid attendance clock-in for each IST calendar date
+    # and associate END_WORK events with the shift date of their preceding START_WORK
+    # so midnight-crossing shifts pair their next-day END_WORK with the shift's start date.
     first_clock_in_by_date = {}
+    shift_end_events_by_date = {}
+    orphan_end_events_by_date = {}
+    active_shift_date = None
+    workday_open = False
+    last_closed_shift_date = None
+    last_closed_end_ist = None
+
     for ev in parsed_events:
-        if ev['event_type'] == 'START_WORK':
-            ev_ist = ev['timestamp'].astimezone(IST_TZ)
-            ev_date = ev_ist.date()
+        ev_type = ev['event_type']
+        ev_ist = ev['timestamp'].astimezone(IST_TZ)
+        ev_date = ev_ist.date()
+
+        if ev_type == 'START_WORK':
             if ev_date not in first_clock_in_by_date:
                 first_clock_in_by_date[ev_date] = ev_ist
+            active_shift_date = ev_date
+            workday_open = True
+        elif ev_type == 'RESUME_WORK':
+            if active_shift_date is None:
+                active_shift_date = ev_date
+            workday_open = True
+        elif ev_type == 'END_WORK':
+            if workday_open and active_shift_date is not None:
+                shift_end_events_by_date.setdefault(active_shift_date, []).append(ev)
+                workday_open = False
+                last_closed_shift_date = active_shift_date
+                last_closed_end_ist = ev_ist
+            elif (
+                last_closed_shift_date is not None
+                and (
+                    ev_date == last_closed_shift_date
+                    or (last_closed_end_ist is not None and (ev_ist - last_closed_end_ist) <= timedelta(hours=2))
+                )
+            ):
+                shift_end_events_by_date.setdefault(last_closed_shift_date, []).append(ev)
+                last_closed_end_ist = ev_ist
+            else:
+                orphan_end_events_by_date.setdefault(ev_date, []).append(ev)
+
+    last_event_overall = parsed_events[-1] if parsed_events else None
+    is_currently_active_overall = bool(
+        last_event_overall and last_event_overall['event_type'] in ['START_WORK', 'RESUME_WORK', 'START_BREAK']
+    )
 
     late_arrivals_count = 0
+    early_goings_count = 0
     completed_8_hours_count = 0
     completed_9_hours_count = 0
     days_data = []
@@ -392,15 +434,99 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
 
         # Dynamic shift arrival cutoff: slot_in_dt + grace_minutes
         is_late = False
+        late_minutes = 0
         if first_clock_in_ist:
             if first_clock_in_ist > day_shift.grace_cutoff_dt:
                 is_late = True
+                late_minutes = max(1, int((first_clock_in_ist - day_shift.grace_cutoff_dt).total_seconds() // 60))
 
         completed_8h = (total_work_seconds >= day_shift.required_work_seconds)
         completed_9h = completed_8h  # Backwards compatibility alias
 
+        hours = total_work_seconds // 3600
+        minutes = (total_work_seconds % 3600) // 60
+        seconds = total_work_seconds % 60
+        work_formatted = f"{hours}h {minutes:02d}m" if total_work_seconds >= 60 else (f"{seconds}s" if total_work_seconds > 0 else "0m")
+
+        # Determine final clock-out and Early Going evaluation (max 1 per attendance date)
+        day_shift_ends = shift_end_events_by_date.get(day_date, [])
+        day_orphans = orphan_end_events_by_date.get(day_date, [])
+        is_ongoing_active_shift = bool(
+            is_currently_active_overall and active_shift_date == day_date and (is_today or day_shift.is_overnight)
+        )
+
+        final_clock_out = '-'
+        final_clock_out_short = '-'
+        final_clock_out_iso = None
+        clock_out_source = None
+        clock_out_source_label = '-'
+        is_early_going = False
+        early_going_seconds = 0
+        early_going_minutes = 0
+        early_going_duration_formatted = '-'
+        needs_manual_review = False
+        remarks = None
+
+        if is_today and last_event_overall and is_currently_active_overall:
+            if last_event_overall['event_type'] in ['START_WORK', 'RESUME_WORK']:
+                final_clock_out = 'Working'
+            else:
+                final_clock_out = 'On Break'
+            final_clock_out_short = final_clock_out
+            clock_out_source_label = 'In Progress'
+        elif day_shift_ends:
+            final_end_ev = day_shift_ends[-1]
+            final_end_ist = final_end_ev['timestamp'].astimezone(IST_TZ)
+            clock_out_source = (final_end_ev.get('source') or 'web').strip() or 'web'
+            final_clock_out_iso = final_end_ist.isoformat()
+            end_time_label = final_end_ist.strftime('%I:%M %p')
+            final_clock_out_short = end_time_label
+            if final_end_ist.date() > day_date:
+                final_clock_out = f"{end_time_label} (Next Day)"
+            else:
+                final_clock_out = end_time_label
+
+            if clock_out_source in AUTO_CUTOFF_SOURCES:
+                clock_out_source_label = 'System Auto-Cutoff'
+                remarks = 'System auto-cutoff'
+            else:
+                clock_out_source_label = 'Employee Clock-Out'
+                if final_end_ist < day_shift.slot_out_dt:
+                    is_early_going = True
+                    early_going_seconds = int((day_shift.slot_out_dt - final_end_ist).total_seconds())
+                    early_going_minutes = max(1, early_going_seconds // 60) if early_going_seconds > 0 else 0
+                    eg_h = early_going_seconds // 3600
+                    eg_m = (early_going_seconds % 3600) // 60
+                    if early_going_seconds < 60:
+                        early_going_duration_formatted = '<1m'
+                    elif eg_h > 0:
+                        early_going_duration_formatted = f"{eg_h}h {eg_m:02d}m"
+                    else:
+                        early_going_duration_formatted = f"{eg_m}m"
+                    clock_out_source_label = 'Employee Clock-Out (Early)'
+                    remarks = f"Left {early_going_duration_formatted} before shift end"
+        elif is_ongoing_active_shift:
+            if last_event_overall and last_event_overall['event_type'] == 'START_BREAK':
+                final_clock_out = 'On Break'
+            else:
+                final_clock_out = 'Working'
+            final_clock_out_short = final_clock_out
+            clock_out_source_label = 'In Progress'
+        elif first_clock_in_ist is not None:
+            # Employee clocked in on this date, never clocked out cleanly
+            if now_utc > day_shift.slot_out_dt.astimezone(timezone.utc):
+                needs_manual_review = True
+                clock_out_source_label = 'Missing Clock-Out (Review Required)'
+                remarks = 'Missing clock-out (review required)'
+        elif day_orphans and not has_record:
+            needs_manual_review = True
+            clock_out_source_label = 'Unattributed Clock-Out (Review Required)'
+            remarks = 'Unattributed clock-out (review required)'
+
         if is_late:
             late_arrivals_count += 1
+        if is_early_going:
+            early_goings_count += 1
         if completed_8h:
             completed_8_hours_count += 1
             completed_9_hours_count += 1
@@ -408,43 +534,16 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
         if has_record:
             late_str = "Late Arrival" if is_late else "On Time"
             eight_str = "Completed 8h" if completed_8h else "Under 8h"
-            result_str = f"{late_str} • {eight_str}"
+            if is_early_going:
+                result_str = f"{late_str} • Early Going • {eight_str}"
+            else:
+                result_str = f"{late_str} • {eight_str}"
         elif is_future:
             result_str = "Upcoming"
         elif day_date.weekday() >= 5:
             result_str = "Weekend"
         else:
             result_str = "No Record"
-
-        hours = total_work_seconds // 3600
-        minutes = (total_work_seconds % 3600) // 60
-        seconds = total_work_seconds % 60
-        work_formatted = f"{hours}h {minutes:02d}m" if total_work_seconds >= 60 else (f"{seconds}s" if total_work_seconds > 0 else "0m")
-
-        # Determine final clock-out (for ongoing days: 'Working' or 'On Break')
-        final_clock_out = '-'
-        if is_today:
-            if parsed_events:
-                last_ev = parsed_events[-1]
-                if last_ev['event_type'] in ['START_WORK', 'RESUME_WORK']:
-                    final_clock_out = 'Working'
-                elif last_ev['event_type'] == 'START_BREAK':
-                    final_clock_out = 'On Break'
-                elif last_ev['event_type'] == 'END_WORK':
-                    final_clock_out = last_ev['timestamp'].astimezone(IST_TZ).strftime('%I:%M %p')
-        else:
-            day_end_events = [
-                ev for ev in parsed_events
-                if ev['event_type'] == 'END_WORK' and ev['timestamp'].astimezone(IST_TZ).date() == day_date
-            ]
-            if day_end_events:
-                final_clock_out = day_end_events[-1]['timestamp'].astimezone(IST_TZ).strftime('%I:%M %p')
-            elif has_record and day_clips:
-                last_clip_end = max(e for _, e in day_clips)
-                if last_clip_end < day_end_utc:
-                    final_clock_out = last_clip_end.astimezone(IST_TZ).strftime('%I:%M %p')
-                else:
-                    final_clock_out = '12:00 AM (Next Day)'
 
         late_display = '-'
         if has_record and first_clock_in_ist:
@@ -456,6 +555,12 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
             nine_hours_display = 'Yes' if completed_8h else 'No'
             eight_hours_display = 'Yes' if completed_8h else 'No'
 
+        expected_shift_end = day_shift.slot_out_dt.strftime('%I:%M %p')
+        if day_shift.is_overnight:
+            expected_shift_end_display = f"{expected_shift_end} (Next Day)"
+        else:
+            expected_shift_end_display = expected_shift_end
+
         days_data.append({
             'date': date_str,
             'date_formatted': date_formatted,
@@ -464,11 +569,26 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
             'first_clock_in_short': first_clock_in_ist.strftime('%I:%M %p') if first_clock_in_ist else '-',
             'first_clock_in_iso': first_clock_in_ist.isoformat() if first_clock_in_ist else None,
             'final_clock_out': final_clock_out,
+            'final_clock_out_short': final_clock_out_short,
+            'final_clock_out_iso': final_clock_out_iso,
+            'expected_shift_end': expected_shift_end,
+            'expected_shift_end_display': expected_shift_end_display,
+            'expected_shift_end_iso': day_shift.slot_out_dt.isoformat(),
+            'clock_out_source': clock_out_source,
+            'clock_out_source_label': clock_out_source_label,
             'late_display': late_display,
+            'late_minutes': late_minutes if is_late else None,
+            'is_early_going': is_early_going,
+            'early_going_seconds': early_going_seconds,
+            'early_going_minutes': early_going_minutes if is_early_going else 0,
+            'early_going_duration_formatted': early_going_duration_formatted,
+            'needs_manual_review': needs_manual_review,
+            'remarks': remarks,
             'nine_hours_display': nine_hours_display,
             'eight_hours_display': eight_hours_display,
             'counted_work_seconds': total_work_seconds,
             'counted_work_formatted': work_formatted,
+            'work_duration_formatted': work_formatted,
             'counted_work_digital': f"{hours:02d}:{minutes:02d}:{seconds:02d}",
             'is_late': is_late,
             'completed_8_hours': completed_8h,
@@ -481,6 +601,7 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
             'slot_out_time': day_shift.slot_out_str,
             'grace_minutes': day_shift.grace_minutes,
             'shift_display': day_shift.shift_display,
+            'is_overnight': day_shift.is_overnight,
             'grace_cutoff_display': day_shift.grace_cutoff_dt.strftime('%I:%M %p').lstrip('0'),
         })
 
@@ -489,6 +610,7 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
         'month': month,
         'month_name': month_name,
         'late_arrivals_count': late_arrivals_count,
+        'early_goings_count': early_goings_count,
         'completed_8_hours_count': completed_8_hours_count,
         'completed_9_hours_count': completed_9_hours_count,
         'completed_workday_count': completed_8_hours_count,
@@ -1385,18 +1507,24 @@ def admin_monthly_attendance_summary_view(request):
     for emp in employees:
         summary = calculate_monthly_attendance_summary(emp, year, month, now_utc)
         emp_shift = get_employee_shift_for_date(emp, now_ist.date())
+        emp_name = f"{emp.first_name} {emp.last_name}".strip() or emp.username
         emp_summaries.append({
             'id': emp.id,
+            'user_id': emp.id,
             'employee_id': emp.employee_id or f"EMP{emp.id:03d}",
-            'name': f"{emp.first_name} {emp.last_name}".strip() or emp.username,
+            'name': emp_name,
+            'employee_name': emp_name,
             'email': emp.email,
             'department': emp.department or 'General',
             'designation': getattr(emp, 'designation', '') or '',
             'slot_in_time': emp_shift.slot_in_str,
             'slot_out_time': emp_shift.slot_out_str,
+            'assigned_shift_start': emp_shift.slot_in_str,
+            'assigned_shift_end': emp_shift.slot_out_str,
             'grace_minutes': emp_shift.grace_minutes,
             'shift_display': emp_shift.shift_display,
             'late_arrivals_count': summary['late_arrivals_count'],
+            'early_goings_count': summary['early_goings_count'],
             'completed_8_hours_count': summary['completed_8_hours_count'],
             'completed_9_hours_count': summary['completed_9_hours_count'],
             'total_days_worked': summary['total_days_worked'],
@@ -3492,6 +3620,8 @@ def start_task_view(request):
         return Response({'error': 'Only employee accounts can log tasks.'}, status=403)
 
     project_name = (request.data.get('project_name') or '').strip()
+    module_name = (request.data.get('module_name') or '').strip()
+    module_id = request.data.get('module_id')
     task_name = (request.data.get('task_name') or '').strip()
     description = (request.data.get('description') or '').strip()
 
@@ -3552,7 +3682,9 @@ def start_task_view(request):
             user_email=request.user.email,
             employee_id=emp_id,
             employee_name=emp_name,
-            project_task_id=request.data.get('project_task_id')
+            project_task_id=request.data.get('project_task_id'),
+            module_name=module_name,
+            module_id=module_id
         )
         return Response({
             'message': 'Task started successfully.',
@@ -3594,6 +3726,8 @@ def update_task_view(request, task_log_id):
         return Response({'error': 'Only employee accounts can update tasks.'}, status=403)
 
     project_name = request.data.get('project_name')
+    module_name = request.data.get('module_name')
+    module_id = request.data.get('module_id')
     task_name = request.data.get('task_name')
     description = request.data.get('description')
 
@@ -3618,7 +3752,9 @@ def update_task_view(request, task_log_id):
             project_name=project_name,
             task_name=task_name,
             description=description,
-            user_email=request.user.email
+            user_email=request.user.email,
+            module_name=module_name,
+            module_id=module_id
         )
         return Response({'message': 'Task details updated.', 'task': updated})
     except ValueError as e:
@@ -4227,6 +4363,20 @@ def get_admin_hourly_task_report_data(request):
             'completion_dt': comp_dt
         })
 
+    # Preload linked ProjectTasks in 1 query so module_name resolves without N+1
+    linked_pt_ids = {pt['model'].project_task_id for pt in prepared_tasks if pt['model'].project_task_id}
+    linked_pt_map = {}
+    if linked_pt_ids:
+        for p_task in ProjectTask.objects.select_related('module').filter(task_id__in=linked_pt_ids):
+            linked_pt_map[p_task.task_id] = p_task
+    for pt in prepared_tasks:
+        m = pt['model']
+        mod_val = (m.module_name or '').strip()
+        if not mod_val and m.project_task_id and m.project_task_id in linked_pt_map:
+            lpt = linked_pt_map[m.project_task_id]
+            mod_val = ((lpt.module.name if lpt.module else '') or (lpt.module_name or '')).strip()
+        pt['module_name'] = mod_val or 'Unassigned'
+
     # Retrieve Pending tasks matching scope
     pending_qs = ProjectTask.objects.filter(status='NOT_STARTED')
     if filter_user_id is not None:
@@ -4336,6 +4486,7 @@ def get_admin_hourly_task_report_data(request):
                     'department': pt['department'],
                     'email': pt['email'],
                     'project_name': t.project_name or 'General',
+                    'module_name': pt.get('module_name') or 'Unassigned',
                     'task_name': t.task_name or 'Untitled Task',
                     'description': t.description or '',
                     'status': t.status,
@@ -4590,6 +4741,7 @@ def admin_hourly_tasks_export_view(request):
                 'employee_name': 'No recorded activity',
                 'department': '-',
                 'project_name': '-',
+                'module_name': '-',
                 'task_name': '-',
                 'description': '-',
                 'worked_in_slot': '-',
@@ -4608,6 +4760,7 @@ def admin_hourly_tasks_export_view(request):
                     'employee_name': t['employee_name'],
                     'department': t['department'],
                     'project_name': t['project_name'],
+                    'module_name': t.get('module_name') or 'Unassigned',
                     'task_name': t['task_name'],
                     'description': t['description'],
                     'worked_in_slot': t['worked_duration_formatted'],
@@ -4632,13 +4785,13 @@ def admin_hourly_tasks_export_view(request):
         writer.writerow([])
         writer.writerow([
             'Sr. No.', 'Time Slot', 'Employee ID', 'Employee Name', 'Department',
-            'Project Name', 'Task Name', 'Work Description', 'Time Worked in Slot',
+            'Project Name', 'Module Name', 'Task Name', 'Work Description', 'Time Worked in Slot',
             'Completed in Slot', 'Completed At', 'Task Status', 'Timing Accuracy'
         ])
         for r in rows:
             writer.writerow([
                 r['sr_no'], r['slot_label'], r['employee_id'], r['employee_name'], r['department'],
-                r['project_name'], r['task_name'], r['description'], r['worked_in_slot'],
+                r['project_name'], r['module_name'], r['task_name'], r['description'], r['worked_in_slot'],
                 r['completed_in_slot'], r['completed_at'], r['status'], r['timing_accuracy']
             ])
         return response
@@ -4656,7 +4809,7 @@ def admin_hourly_tasks_export_view(request):
 
         headers = [
             'Sr. No.', 'Time Slot', 'Employee ID', 'Employee Name', 'Department',
-            'Project Name', 'Task Name', 'Work Description', 'Time Worked in Slot',
+            'Project Name', 'Module Name', 'Task Name', 'Work Description', 'Time Worked in Slot',
             'Completed in Slot', 'Completed At', 'Task Status', 'Timing Accuracy'
         ]
         ws.append(headers)
@@ -4671,7 +4824,7 @@ def admin_hourly_tasks_export_view(request):
         for r in rows:
             ws.append([
                 r['sr_no'], r['slot_label'], r['employee_id'], r['employee_name'], r['department'],
-                r['project_name'], r['task_name'], r['description'], r['worked_in_slot'],
+                r['project_name'], r['module_name'], r['task_name'], r['description'], r['worked_in_slot'],
                 r['completed_in_slot'], r['completed_at'], r['status'], r['timing_accuracy']
             ])
 
@@ -4692,6 +4845,80 @@ def admin_hourly_tasks_export_view(request):
         return response
 
     return Response({'error': 'Invalid format. Use csv or xlsx.'}, status=400)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def admin_hourly_tasks_monthly_export_view(request):
+    """
+    Export full-month date-wise hourly employee task report as a multi-sheet Excel (.xlsx) workbook.
+    Query params:
+      - year (default current IST year)
+      - month (default current IST month, 1-12)
+      - employee_id (optional: all or specific employee id / code)
+      - project (optional: all or project_id / project name)
+    """
+    if request.user.role != 'ADMIN':
+        return Response({'error': 'Admin permissions required.'}, status=403)
+
+    from .monthly_hourly_export import (
+        build_monthly_hourly_report_data,
+        generate_monthly_hourly_workbook_bytes,
+    )
+
+    now_utc = datetime.now(timezone.utc)
+    now_ist = now_utc.astimezone(IST_TZ)
+
+    raw_year = (request.GET.get('year') or '').strip()
+    raw_month = (request.GET.get('month') or '').strip()
+
+    try:
+        year = int(raw_year) if raw_year else now_ist.year
+        if year < 2000 or year > 2100:
+            return Response({'error': 'Invalid year. Expected a year between 2000 and 2100.'}, status=400)
+    except (ValueError, TypeError):
+        return Response({'error': 'Invalid year parameter.'}, status=400)
+
+    try:
+        month = int(raw_month) if raw_month else now_ist.month
+        if month < 1 or month > 12:
+            return Response({'error': 'Invalid month. Expected integer between 1 and 12.'}, status=400)
+    except (ValueError, TypeError):
+        return Response({'error': 'Invalid month parameter.'}, status=400)
+
+    employee_id = (request.GET.get('employee_id') or '').strip() or None
+    project = (request.GET.get('project') or '').strip() or None
+
+    report_data = build_monthly_hourly_report_data(
+        year=year,
+        month=month,
+        employee_id=employee_id,
+        project=project,
+        now_utc=now_utc,
+    )
+    xlsx_bytes = generate_monthly_hourly_workbook_bytes(report_data)
+
+    storage.log_audit(
+        action="EXPORT_MONTHLY_HOURLY_TASK_REPORT",
+        actor=request.user.email,
+        details={
+            "year": year,
+            "month": month,
+            "employee_id": employee_id or "all",
+            "project": project or "all",
+            "employees_count": len(report_data["summary_rows"]),
+            "days_count": len(report_data["daily_sections"]),
+            "timezone": report_data["timezone"],
+        },
+    )
+
+    filename = f"monthly_hourly_task_report_{year}_{month:02d}.xlsx"
+    response = HttpResponse(
+        xlsx_bytes,
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    return response
 
 
 @api_view(['GET'])
@@ -5882,11 +6109,14 @@ def serialize_task_item(t, current_user=None, today_bounds=None, project_status=
 
     is_overdue = bool(t.deadline and t.status != 'COMPLETED' and now_utc_dt > t.deadline)
     p_status = project_status if project_status is not None else t.project.compute_status()
+    resolved_mod_name = ((t.module.name if getattr(t, 'module', None) else '') or (getattr(t, 'module_name', '') or '')).strip()
 
     return {
         'task_id': t.task_id,
         'project_id': t.project_id if hasattr(t, 'project_id') else t.project.project_id,
         'project_name': t.project.name,
+        'module_id': getattr(t, 'module_id', None),
+        'module_name': resolved_mod_name or 'Unassigned',
         'project_status': p_status,
         'project_deadline': t.project.deadline.isoformat() if t.project.deadline else None,
         'title': t.title,
@@ -5918,6 +6148,70 @@ def serialize_task_item(t, current_user=None, today_bounds=None, project_status=
         'updated_at': t.updated_at.isoformat() if t.updated_at else None,
         'last_activity_display': format_ist_unambiguous_datetime(t.updated_at) if t.updated_at else format_ist_unambiguous_datetime(t.created_at)
     }
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def project_modules_list_create_view(request):
+    """
+    GET: Lists existing ProjectModule records (optionally filtered by project_id or project_name).
+    POST: Creates (or returns existing) a ProjectModule under a project.
+    """
+    if request.method == 'GET':
+        project_id = (request.GET.get('project_id') or '').strip()
+        project_name = (request.GET.get('project_name') or '').strip()
+
+        qs = ProjectModule.objects.select_related('project').order_by('name')
+        if project_id:
+            qs = qs.filter(project_id=project_id)
+        elif project_name:
+            qs = qs.filter(project__name__iexact=project_name)
+
+        modules = [
+            {
+                'module_id': m.module_id,
+                'project_id': m.project_id,
+                'project_name': m.project.name,
+                'name': m.name,
+                'description': m.description,
+            }
+            for m in qs
+        ]
+        return Response({'modules': modules})
+
+    # POST
+    project_id = (request.data.get('project_id') or '').strip()
+    project_name = (request.data.get('project_name') or '').strip()
+    name = (request.data.get('name') or '').strip()
+    description = (request.data.get('description') or '').strip()
+
+    if not name or name.lower() == 'unassigned':
+        return Response({'error': 'Valid module name is required.'}, status=400)
+
+    project = None
+    if project_id:
+        project = Project.objects.filter(project_id=project_id).first()
+    elif project_name:
+        project = Project.objects.filter(name__iexact=project_name).first()
+    if not project:
+        return Response({'error': 'Project not found.'}, status=404)
+
+    mod = ProjectModule.objects.filter(project=project, name__iexact=name).first()
+    created = False
+    if not mod:
+        mod = ProjectModule.objects.create(project=project, name=name, description=description)
+        created = True
+
+    return Response({
+        'created': created,
+        'module': {
+            'module_id': mod.module_id,
+            'project_id': mod.project_id,
+            'project_name': project.name,
+            'name': mod.name,
+            'description': mod.description,
+        }
+    }, status=201 if created else 200)
 
 
 @api_view(['GET', 'POST'])
@@ -6422,6 +6716,10 @@ def admin_project_create_task_view(request, project_id):
 
     title = (request.data.get('title') or '').strip()
     description = (request.data.get('description') or '').strip()
+    module_id = request.data.get('module_id')
+    module_name = (request.data.get('module_name') or '').strip()
+    if module_name.lower() == 'unassigned':
+        module_name = ''
     assigned_to_id = request.data.get('assigned_to')
     deadline_str = request.data.get('deadline')
 
@@ -6442,8 +6740,18 @@ def admin_project_create_task_view(request, project_id):
         except Exception:
             return Response({'error': 'Invalid deadline format. Use ISO-8601.'}, status=400)
 
+    mod_obj = None
+    if module_id:
+        mod_obj = ProjectModule.objects.filter(module_id=module_id, project=project).first()
+    if not mod_obj and module_name:
+        mod_obj = ProjectModule.objects.filter(project=project, name__iexact=module_name).first()
+        if not mod_obj:
+            mod_obj = ProjectModule.objects.create(project=project, name=module_name)
+
     task = ProjectTask.objects.create(
         project=project,
+        module=mod_obj,
+        module_name=(mod_obj.name if mod_obj else ''),
         title=title,
         description=description,
         assigned_to=assigned_user,
@@ -6627,11 +6935,26 @@ def project_task_detail_update_view(request, task_id):
             return Response({'error': 'Breaks should be recorded using the Start Break button rather than as a productive task.'}, status=400)
     assigned_to_id = request.data.get('assigned_to')
     deadline_str = request.data.get('deadline')
+    req_module_id = request.data.get('module_id')
+    req_module_name = request.data.get('module_name')
 
     if title is not None and title.strip():
         task.title = title.strip()
     if description is not None:
         task.description = description.strip()
+    if req_module_id is not None or req_module_name is not None:
+        clean_mod = (req_module_name or '').strip() if req_module_name is not None else None
+        if clean_mod and clean_mod.lower() == 'unassigned':
+            clean_mod = ''
+        mod_obj = None
+        if req_module_id:
+            mod_obj = ProjectModule.objects.filter(module_id=req_module_id, project=task.project).first()
+        elif clean_mod:
+            mod_obj = ProjectModule.objects.filter(project=task.project, name__iexact=clean_mod).first()
+            if not mod_obj:
+                mod_obj = ProjectModule.objects.create(project=task.project, name=clean_mod)
+        task.module = mod_obj
+        task.module_name = mod_obj.name if mod_obj else (clean_mod or '')
     if assigned_to_id is not None:
         if assigned_to_id:
             try:
@@ -6776,6 +7099,8 @@ def project_task_start_view(request, task_id):
         project_id=task.project.project_id,
         project_task_id=task.task_id,
         project_name=task.project.name,
+        module_id=task.module_id,
+        module_name=((task.module.name if task.module else '') or (task.module_name or '')).strip() or None,
         task_name=task.title,
         description=task.description,
         status='IN_PROGRESS',

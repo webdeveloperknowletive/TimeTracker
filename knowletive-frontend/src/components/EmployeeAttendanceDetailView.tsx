@@ -401,8 +401,8 @@ export default function EmployeeAttendanceDetailView({
         </button>
       </div>
 
-      {/* 2. TOP 4 METRIC CARDS */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* 2. TOP 5 METRIC CARDS */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         {/* Card 1: Overtime */}
         <div className="clay-card p-4 sm:p-5 rounded-2xl">
           <div className="text-2xl font-black text-slate-900 font-mono tracking-tight">
@@ -423,20 +423,30 @@ export default function EmployeeAttendanceDetailView({
           </div>
         </div>
 
-        {/* Card 3: 9 Hours Completed (Green highlight with green dot) */}
+        {/* Card 3: Early Goings */}
+        <div className="clay-card p-4 sm:p-5 rounded-2xl">
+          <div className="text-2xl font-black text-purple-700 font-mono tracking-tight">
+            {employeeData.early_goings_count || 0} <span className="text-sm font-semibold text-slate-500 font-sans">days</span>
+          </div>
+          <div className="text-xs text-slate-500 font-semibold mt-1">
+            Early Goings
+          </div>
+        </div>
+
+        {/* Card 4: 8 Hours Completed (Green highlight with green dot) */}
         <div className="p-4 sm:p-5 rounded-2xl bg-[#ecfdf5]/90 border border-emerald-200/90 shadow-xs">
           <div className="flex items-center justify-between">
             <div className="text-2xl font-black text-slate-900 font-mono tracking-tight">
-              {employeeData.completed_9_hours_count || 0} <span className="text-sm font-semibold text-slate-500 font-sans">days</span>
+              {employeeData.completed_8_hours_count ?? employeeData.completed_9_hours_count ?? 0} <span className="text-sm font-semibold text-slate-500 font-sans">days</span>
             </div>
             <span className="w-3 h-3 rounded-full bg-emerald-500 ring-4 ring-emerald-100 flex-shrink-0" />
           </div>
           <div className="text-xs text-slate-600 font-semibold mt-1">
-            9 Hours Completed
+            8 Hours Completed
           </div>
         </div>
 
-        {/* Card 4: Total Days Worked */}
+        {/* Card 5: Total Days Worked */}
         <div className="clay-card p-4 sm:p-5 rounded-2xl">
           <div className="text-2xl font-black text-slate-900 font-mono tracking-tight">
             {employeeData.total_days_worked || 0} <span className="text-sm font-semibold text-slate-500 font-sans">days</span>
@@ -521,7 +531,7 @@ export default function EmployeeAttendanceDetailView({
 
                     {/* Right: Attendance info or Absent */}
                     {day.has_record ? (
-                      <div className="text-right max-w-[240px]">
+                      <div className="text-right max-w-[260px]">
                         <div className="text-xs font-bold text-slate-800 truncate">
                           {day.remarks && day.remarks !== 'No Record'
                             ? day.remarks
@@ -530,11 +540,16 @@ export default function EmployeeAttendanceDetailView({
                             : 'Present'}
                         </div>
                         <div className="text-[10px] text-slate-500 font-mono mt-0.5 truncate">
-                          {day.first_clock_in_short} - {day.final_clock_out} | {day.counted_work_formatted} | Present |{' '}
+                          {day.first_clock_in_short} - {day.final_clock_out} | {day.counted_work_formatted} |{' '}
                           {day.is_late ? (
                             <span className="text-amber-600 font-semibold">Late</span>
                           ) : (
                             <span className="text-emerald-600 font-semibold">On Time</span>
+                          )}
+                          {day.is_early_going && (
+                            <span className="text-purple-700 font-semibold">
+                              {' '}• Early ({day.early_going_duration_formatted && day.early_going_duration_formatted !== '-' ? day.early_going_duration_formatted : `${day.early_going_minutes}m`})
+                            </span>
                           )}
                         </div>
                       </div>
@@ -635,6 +650,58 @@ export default function EmployeeAttendanceDetailView({
               </div>
             </div>
           </div>
+
+          {/* Selected Day Shift & Departure Breakdown */}
+          {selectedDayRecord && selectedDayRecord.has_record && (
+            <div className="p-3.5 rounded-xl bg-slate-50/90 border border-slate-200/80 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Assigned Shift</div>
+                <div className="font-mono font-semibold text-slate-800 mt-0.5">
+                  {selectedDayRecord.shift_display || '-'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Actual Clock-in</div>
+                <div className="font-mono font-semibold text-slate-800 mt-0.5">
+                  {selectedDayRecord.first_clock_in || '-'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Actual Clock-out</div>
+                <div className={`font-mono font-semibold mt-0.5 ${selectedDayRecord.is_early_going ? 'text-purple-700' : 'text-slate-800'}`}>
+                  {selectedDayRecord.final_clock_out || '-'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Expected Shift End</div>
+                <div className="font-mono font-semibold text-slate-800 mt-0.5">
+                  {selectedDayRecord.expected_shift_end_display || selectedDayRecord.expected_shift_end || '-'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Early Departure</div>
+                <div className="mt-0.5">
+                  {selectedDayRecord.is_early_going ? (
+                    <span className="inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
+                      {selectedDayRecord.early_going_duration_formatted && selectedDayRecord.early_going_duration_formatted !== '-'
+                        ? selectedDayRecord.early_going_duration_formatted
+                        : `${selectedDayRecord.early_going_minutes}m early`}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500 font-medium">None</span>
+                  )}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Clock-out Source / Note</div>
+                <div className="text-slate-700 font-medium mt-0.5 truncate" title={selectedDayRecord.remarks || selectedDayRecord.clock_out_source_label || '-'}>
+                  {selectedDayRecord.clock_out_source_label && selectedDayRecord.clock_out_source_label !== '-'
+                    ? selectedDayRecord.clock_out_source_label
+                    : selectedDayRecord.remarks || '-'}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* 9 AM–8 PM Timeline Distribution */}
           <div className="space-y-2 pt-1">

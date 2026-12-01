@@ -28,6 +28,7 @@ export interface HourlyTaskItem {
   department: string;
   email: string;
   project_name: string;
+  module_name?: string;
   task_name: string;
   description: string;
   status: string;
@@ -888,7 +889,14 @@ export default function HourlyEmployeeTaskReport({
                                               </span>
                                             )}
                                           </div>
-                                          <div className="text-[11px] text-indigo-600 font-medium">{t.project_name}</div>
+                                          <div className="text-[11px] text-indigo-600 font-medium flex items-center gap-1.5 flex-wrap">
+                                            <span>{t.project_name}</span>
+                                            {t.module_name && t.module_name !== 'Unassigned' && (
+                                              <span className="px-1.5 py-0.2 rounded bg-teal-50 text-teal-700 border border-teal-200/70 text-[10px] font-semibold">
+                                                Module: {t.module_name}
+                                              </span>
+                                            )}
+                                          </div>
                                         </td>
                                         <td className="py-2.5 px-2 text-slate-600 max-w-xs">
                                           <div className="line-clamp-2">{t.description || <span className="italic text-slate-400">No description entered</span>}</div>
@@ -972,7 +980,14 @@ export default function HourlyEmployeeTaskReport({
                                         </span>
                                       )}
                                     </div>
-                                    <div className="text-[11px] text-teal-600 font-medium">{t.project_name}</div>
+                                    <div className="text-[11px] text-teal-600 font-medium flex items-center gap-1.5 flex-wrap">
+                                      <span>{t.project_name}</span>
+                                      {t.module_name && t.module_name !== 'Unassigned' && (
+                                        <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/70 text-[10px] font-semibold">
+                                          Module: {t.module_name}
+                                        </span>
+                                      )}
+                                    </div>
                                   </td>
                                   <td className="py-2.5 px-2 text-slate-600 max-w-xs">
                                     <div className="line-clamp-2">{t.description || <span className="italic text-slate-400">No description</span>}</div>

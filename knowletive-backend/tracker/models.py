@@ -111,6 +111,9 @@ import uuid
 def generate_project_id():
     return f"PRJ-{uuid.uuid4().hex[:6].upper()}"
 
+def generate_module_id():
+    return f"MOD-{uuid.uuid4().hex[:6].upper()}"
+
 def generate_task_id():
     return f"TSK-{uuid.uuid4().hex[:6].upper()}"
 
@@ -136,6 +139,8 @@ class TaskLog(models.Model):
     updated_at = models.CharField(max_length=50, blank=True, null=True)
     project_id = models.CharField(max_length=50, blank=True, null=True)
     project_task_id = models.CharField(max_length=50, blank=True, null=True)
+    module_id = models.CharField(max_length=50, blank=True, null=True)
+    module_name = models.CharField(max_length=200, blank=True, null=True)
     completed_at = models.CharField(max_length=50, blank=True, null=True)
     is_explicit_completed = models.BooleanField(default=False)
 
@@ -202,6 +207,23 @@ class Project(models.Model):
     def __str__(self):
         return f"{self.name} ({self.project_id})"
 
+
+class ProjectModule(models.Model):
+    module_id = models.CharField(max_length=50, primary_key=True, default=generate_module_id)
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='modules')
+    name = models.CharField(max_length=200)
+    description = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = ('project', 'name')
+        ordering = ['name']
+
+    def __str__(self):
+        return f"{self.name} [{self.project.name}]"
+
+
 class ProjectTask(models.Model):
     TASK_STATUS_CHOICES = (
         ('NOT_STARTED', 'Not Started'),
@@ -210,6 +232,8 @@ class ProjectTask(models.Model):
     )
     task_id = models.CharField(max_length=50, primary_key=True, default=generate_task_id)
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='tasks')
+    module = models.ForeignKey(ProjectModule, on_delete=models.SET_NULL, null=True, blank=True, related_name='tasks')
+    module_name = models.CharField(max_length=200, blank=True, default='')
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True, default='')
     assigned_to = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_project_tasks')

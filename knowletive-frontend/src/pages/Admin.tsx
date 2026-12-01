@@ -13,6 +13,7 @@ import api from '../lib/api';
 import DailyTaskAnalyticsDashboard from '../components/DailyTaskAnalyticsDashboard';
 import RechartsAnalyticsDashboard from '../components/RechartsAnalyticsDashboard';
 import HourlyEmployeeTaskReport from '../components/HourlyEmployeeTaskReport';
+import MonthlyHourlyExportBar from '../components/MonthlyHourlyExportBar';
 import EmployeeAttendanceDetailView from '../components/EmployeeAttendanceDetailView';
 import type { TaskCountFilterKey } from '../components/TaskCountSummaryCards';
 import AdminProjectProgress from '../components/AdminProjectProgress';
@@ -74,7 +75,7 @@ export default function Admin() {
   const [monthlySearch, setMonthlySearch] = useState<string>('');
   const [monthlyDeptFilter, setMonthlyDeptFilter] = useState<string>('');
   const [selectedEmployeeMonthlyDetails, setSelectedEmployeeMonthlyDetails] = useState<any | null>(null);
-  const [monthlyDetailTab, setMonthlyDetailTab] = useState<'all' | 'late' | 'nine_hours'>('all');
+  const [monthlyDetailTab, setMonthlyDetailTab] = useState<'all' | 'late' | 'early' | 'nine_hours'>('all');
   const [showEmployeeMonthlyModal, setShowEmployeeMonthlyModal] = useState<boolean>(false);
   const [selectedDetailEmployee, setSelectedDetailEmployee] = useState<any | null>(null);
 
@@ -348,7 +349,7 @@ export default function Admin() {
     loadAdminMonthlyAttendance(newY, newM);
   };
 
-  const handleOpenEmployeeMonthlyDetails = (emp: any, initialTab: 'all' | 'late' | 'nine_hours' = 'all') => {
+  const handleOpenEmployeeMonthlyDetails = (emp: any, initialTab: 'all' | 'late' | 'early' | 'nine_hours' = 'all') => {
     setSelectedEmployeeMonthlyDetails(emp);
     setMonthlyDetailTab(initialTab);
     setShowEmployeeMonthlyModal(true);
@@ -741,8 +742,11 @@ export default function Admin() {
     if (monthlyDetailTab === 'late') {
       return selectedEmployeeMonthlyDetails.days.filter((d: any) => d.is_late);
     }
+    if (monthlyDetailTab === 'early') {
+      return selectedEmployeeMonthlyDetails.days.filter((d: any) => d.is_early_going);
+    }
     if (monthlyDetailTab === 'nine_hours') {
-      return selectedEmployeeMonthlyDetails.days.filter((d: any) => d.completed_9_hours);
+      return selectedEmployeeMonthlyDetails.days.filter((d: any) => d.completed_8_hours ?? d.completed_9_hours);
     }
     const hasAnyRecord = selectedEmployeeMonthlyDetails.days.some((d: any) => d.has_record);
     if (!hasAnyRecord) return selectedEmployeeMonthlyDetails.days;
@@ -1632,7 +1636,7 @@ export default function Admin() {
                 <tbody className="divide-y divide-slate-100">
                   {filteredMonthlyEmployees.map((emp: any) => (
                     <tr
-                      key={emp.user_id}
+                      key={emp.user_id ?? emp.id}
                       onClick={() => setSelectedDetailEmployee(emp)}
                       className="hover:bg-indigo-50/30 transition-colors cursor-pointer group"
                     >
@@ -1642,7 +1646,7 @@ export default function Admin() {
                       <td className="py-3.5 px-4">
                         <div className="flex flex-col">
                           <span className="font-bold text-slate-900 group-hover:text-indigo-600 transition-colors">
-                            {emp.name}
+                            {emp.employee_name || emp.name}
                           </span>
                           <span className="text-[11px] text-slate-400">
                             {emp.department} • {emp.designation}
@@ -1674,7 +1678,7 @@ export default function Admin() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleOpenEmployeeMonthlyDetails(emp, 'all');
+                            handleOpenEmployeeMonthlyDetails(emp, 'early');
                           }}
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold transition ${
                             (emp.early_goings_count || 0) > 0
@@ -1796,6 +1800,12 @@ export default function Admin() {
                 </span>
               </button>
             </div>
+
+            <MonthlyHourlyExportBar
+              employees={employeeOnlyList}
+              defaultEmployeeId={taskFilterEmpId}
+              defaultProject={taskFilterProject}
+            />
 
             {taskModuleView === 'hourly' ? (
               <HourlyEmployeeTaskReport
@@ -3218,7 +3228,7 @@ export default function Admin() {
       {/* EMPLOYEE MONTHLY ATTENDANCE BREAKDOWN MODAL */}
       {showEmployeeMonthlyModal && selectedEmployeeMonthlyDetails && (
         <div className="clay-modal-overlay">
-          <div className="clay-modal-dialog max-w-4xl w-full p-6 sm:p-7 max-h-[90vh] flex flex-col">
+          <div className="clay-modal-dialog max-w-5xl w-full p-6 sm:p-7 max-h-[90vh] flex flex-col">
             {/* Modal Header */}
             <div className="flex items-start justify-between pb-4 border-b border-slate-200/80">
               <div>
@@ -3252,7 +3262,7 @@ export default function Admin() {
             </div>
 
             {/* Monthly Summary Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 my-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 my-4">
               <div 
                 onClick={() => setMonthlyDetailTab('late')}
                 className={`p-3.5 rounded-xl border transition cursor-pointer ${
@@ -3269,6 +3279,24 @@ export default function Admin() {
                   {selectedEmployeeMonthlyDetails.late_arrivals_count} <span className="text-xs font-medium text-amber-700">days</span>
                 </p>
                 <p className="text-[10px] text-amber-700/80 mt-0.5 font-medium">First clock-in past shift grace</p>
+              </div>
+
+              <div 
+                onClick={() => setMonthlyDetailTab('early')}
+                className={`p-3.5 rounded-xl border transition cursor-pointer ${
+                  monthlyDetailTab === 'early'
+                    ? 'bg-purple-50/90 border-purple-300 ring-2 ring-purple-400/30'
+                    : 'bg-purple-50/40 border-purple-200/60 hover:bg-purple-50/70'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-purple-800">Early Goings</span>
+                  <Clock size={15} className="text-purple-600" />
+                </div>
+                <p className="text-2xl font-black text-purple-900 mt-1">
+                  {selectedEmployeeMonthlyDetails.early_goings_count ?? 0} <span className="text-xs font-medium text-purple-700">days</span>
+                </p>
+                <p className="text-[10px] text-purple-700/80 mt-0.5 font-medium">Clock-out before shift end</p>
               </div>
 
               <div 
@@ -3309,7 +3337,7 @@ export default function Admin() {
             </div>
 
             {/* Filter Tabs */}
-            <div className="flex items-center gap-2 border-b border-slate-200/80 pb-2 mb-3">
+            <div className="flex items-center gap-2 border-b border-slate-200/80 pb-2 mb-3 flex-wrap">
               <button
                 onClick={() => setMonthlyDetailTab('all')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
@@ -3334,6 +3362,19 @@ export default function Admin() {
                 </span>
               </button>
               <button
+                onClick={() => setMonthlyDetailTab('early')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                  monthlyDetailTab === 'early'
+                    ? 'bg-purple-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <span>Early Goings</span>
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${monthlyDetailTab === 'early' ? 'bg-purple-700 text-white' : 'bg-purple-100 text-purple-800'}`}>
+                  {selectedEmployeeMonthlyDetails.early_goings_count ?? 0}
+                </span>
+              </button>
+              <button
                 onClick={() => setMonthlyDetailTab('nine_hours')}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
                   monthlyDetailTab === 'nine_hours'
@@ -3353,20 +3394,21 @@ export default function Admin() {
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="sticky top-0 bg-slate-50/95 backdrop-blur-xs z-10">
                   <tr className="border-b border-slate-200/80">
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Date</th>
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Shift Slot</th>
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">First Clock-in</th>
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Final Clock-out</th>
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Work Time</th>
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider text-center">Timing Status</th>
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider text-center">8 Hours Completed</th>
-                    <th className="py-2.5 px-3.5 font-bold text-slate-600 uppercase tracking-wider">Remarks</th>
+                    <th className="py-2.5 px-3 font-bold text-slate-600 uppercase tracking-wider">Date</th>
+                    <th className="py-2.5 px-3 font-bold text-slate-600 uppercase tracking-wider">Assigned Shift</th>
+                    <th className="py-2.5 px-3 font-bold text-slate-600 uppercase tracking-wider">Actual Clock-in</th>
+                    <th className="py-2.5 px-3 font-bold text-slate-600 uppercase tracking-wider">Actual Clock-out</th>
+                    <th className="py-2.5 px-3 font-bold text-slate-600 uppercase tracking-wider">Shift End</th>
+                    <th className="py-2.5 px-3 font-bold text-slate-600 uppercase tracking-wider">Work Time</th>
+                    <th className="py-2.5 px-3 font-bold text-slate-600 uppercase tracking-wider text-center">Early Departure / Status</th>
+                    <th className="py-2.5 px-3 font-bold text-slate-600 uppercase tracking-wider text-center">8h Met</th>
+                    <th className="py-2.5 px-3 font-bold text-slate-600 uppercase tracking-wider">Source / Remarks</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredEmployeeDetailDays.map((d: any) => (
                     <tr key={d.date} className="hover:bg-slate-50/60 transition">
-                      <td className="py-3 px-3.5 font-semibold text-slate-800">
+                      <td className="py-3 px-3 font-semibold text-slate-800 whitespace-nowrap">
                         {(() => {
                           try {
                             const [y, m, day] = d.date.split('-').map(Number);
@@ -3377,13 +3419,13 @@ export default function Admin() {
                           }
                         })()}
                       </td>
-                      <td className="py-3 px-3.5 font-mono text-[11px] text-slate-600 font-medium">
+                      <td className="py-3 px-3 font-mono text-[11px] text-slate-600 font-medium whitespace-nowrap">
                         {d.shift_display || formatShiftSlot(selectedEmployeeMonthlyDetails.slot_in_time, selectedEmployeeMonthlyDetails.slot_out_time)}
                       </td>
-                      <td className="py-3 px-3.5 font-mono text-slate-700">
+                      <td className="py-3 px-3 font-mono text-slate-700 whitespace-nowrap">
                         {d.first_clock_in || '-'}
                       </td>
-                      <td className="py-3 px-3.5 font-mono">
+                      <td className="py-3 px-3 font-mono whitespace-nowrap">
                         {d.final_clock_out === 'Working' ? (
                           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -3395,17 +3437,22 @@ export default function Admin() {
                             On Break
                           </span>
                         ) : (
-                          <span className="text-slate-700">{d.final_clock_out || '-'}</span>
+                          <span className={d.is_early_going ? 'font-bold text-purple-700' : 'text-slate-700'}>
+                            {d.final_clock_out || '-'}
+                          </span>
                         )}
                       </td>
-                      <td className="py-3 px-3.5 font-bold text-indigo-700 font-mono">
-                        {d.work_duration_formatted || '-'}
+                      <td className="py-3 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                        {d.expected_shift_end_display || d.expected_shift_end || '-'}
                       </td>
-                      <td className="py-3 px-3.5 text-center">
+                      <td className="py-3 px-3 font-bold text-indigo-700 font-mono whitespace-nowrap">
+                        {d.work_duration_formatted || d.counted_work_formatted || '-'}
+                      </td>
+                      <td className="py-3 px-3 text-center">
                         <div className="flex flex-col items-center gap-1">
                           {d.is_late ? (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                              {d.late_minutes != null ? `Late (${d.late_minutes}m)` : 'Late'}
+                              {d.late_minutes ? `Late (${d.late_minutes}m)` : 'Late'}
                             </span>
                           ) : d.has_record ? (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
@@ -3416,12 +3463,12 @@ export default function Admin() {
                           )}
                           {d.is_early_going && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
-                              {d.early_going_minutes != null ? `Early (${d.early_going_minutes}m)` : 'Early Going'}
+                              Early ({d.early_going_duration_formatted && d.early_going_duration_formatted !== '-' ? d.early_going_duration_formatted : `${d.early_going_minutes}m`})
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-3.5 text-center">
+                      <td className="py-3 px-3 text-center">
                         {(d.completed_8_hours ?? d.completed_9_hours) ? (
                           <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
                             Yes
@@ -3432,20 +3479,36 @@ export default function Admin() {
                           <span className="text-slate-400">-</span>
                         )}
                       </td>
-                      <td className="py-3 px-3.5 text-slate-600 text-xs">
-                        {d.remarks ? (
-                          <span className="clay-pill px-2 py-0.5 text-[10px] font-medium bg-slate-100 text-slate-700">
-                            {d.remarks}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">-</span>
-                        )}
+                      <td className="py-3 px-3 text-slate-600 text-xs">
+                        <div className="flex flex-col gap-0.5">
+                          {d.clock_out_source_label && d.clock_out_source_label !== '-' && (
+                            <span className={`inline-block w-fit px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                              d.clock_out_source && ['auto_cutoff', 'scheduler', 'past_cutoff_sync'].includes(d.clock_out_source)
+                                ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                                : d.is_early_going
+                                ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                                : d.needs_manual_review
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}>
+                              {d.clock_out_source_label}
+                            </span>
+                          )}
+                          {d.remarks && (
+                            <span className="text-[10px] text-slate-500">
+                              {d.remarks}
+                            </span>
+                          )}
+                          {(!d.clock_out_source_label || d.clock_out_source_label === '-') && !d.remarks && (
+                            <span className="text-slate-400">-</span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))}
                   {filteredEmployeeDetailDays.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-slate-400">
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
                         <Calendar size={24} className="mx-auto mb-1 text-slate-300" />
                         <p className="font-semibold text-slate-600 text-xs">No days match this filter for {adminMonthlyAttendanceData?.month_name}.</p>
                       </td>

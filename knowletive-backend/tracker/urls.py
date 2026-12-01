@@ -61,6 +61,7 @@ urlpatterns = [
     path('admin/tasks/report/', views.admin_tasks_report_view, name='admin_tasks_report'),
     path('admin/tasks/hourly-report/', views.admin_hourly_tasks_report_view, name='admin_hourly_tasks_report'),
     path('admin/tasks/hourly-report/export/', views.admin_hourly_tasks_export_view, name='admin_hourly_tasks_export'),
+    path('admin/tasks/hourly-report/monthly-export/', views.admin_hourly_tasks_monthly_export_view, name='admin_hourly_tasks_monthly_export'),
     
     # Analytics Dashboard (Role-Enforced)
     path('admin/team-overview/', views.admin_team_overview_view, name='admin_team_overview'),
@@ -70,6 +71,7 @@ urlpatterns = [
 
     # Connected Project & Task Progress Module
     path('projects/', views.admin_projects_list_create_view, name='projects_list_create'),
+    path('projects/modules/', views.project_modules_list_create_view, name='project_modules_list_create'),
     path('projects/<str:project_id>/', views.admin_project_detail_view, name='project_detail'),
     path('projects/<str:project_id>/close/', views.admin_project_close_view, name='project_close'),
     path('projects/<str:project_id>/reopen/', views.admin_project_reopen_view, name='project_reopen'),
