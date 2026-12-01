@@ -376,6 +376,7 @@ def close_all_active_sessions_at_cutoff(target_date=None, now_ist=None, force=Fa
     """
     Iterates over all active employee accounts and closes any sessions whose resolved
     per-employee shift cutoff (`slot_out_dt`) has been reached.
+    Uses batch queries to avoid N+1 database queries during polling/scheduling.
     """
     if now_ist is None:
         now_ist = get_current_ist_time()
@@ -383,23 +384,59 @@ def close_all_active_sessions_at_cutoff(target_date=None, now_ist=None, force=Fa
     today_date = now_ist.date()
     effective_date = target_date or today_date
 
-    from .models import User, WorkSession, TaskLog
+    from .models import User, WorkSession, TaskLog, TimesheetEntry
     from .storage_adapter import storage
     from .views import calculate_day_metrics
 
-    employees = User.objects.filter(role='EMPLOYEE', is_active=True)
+    employees = list(User.objects.filter(role='EMPLOYEE', is_active=True))
     closed_users = []
+    if not employees:
+        return {
+            'closed_count': 0,
+            'closed_users': closed_users,
+            'checked_at_ist': now_ist.isoformat(),
+        }
 
+    emp_ids = [emp.id for emp in employees]
     dates_to_check = [effective_date]
     if target_date is None:
         yesterday_date = effective_date - timedelta(days=1)
         if yesterday_date not in dates_to_check:
             dates_to_check.insert(0, yesterday_date)
+    date_strs = [d.isoformat() for d in dates_to_check]
+    max_date_str = max(date_strs)
+
+    # Preload events, TimesheetEntry snapshots, and active WorkSession/TaskLog rows in 4 batched queries
+    events_by_user = {}
+    for ev in storage.get_all_events():
+        uid = int(ev.get('user_id', -1))
+        events_by_user.setdefault(uid, []).append(ev)
+
+    entries_by_user_date = {}
+    for entry in TimesheetEntry.objects.filter(
+        user_id__in=emp_ids, date__in=date_strs
+    ).values('user_id', 'date', 'slot_in_time', 'slot_out_time', 'grace_minutes'):
+        entries_by_user_date[(int(entry['user_id']), entry['date'])] = entry
+
+    active_ws_dates_by_user = {}
+    for uid, d_str in WorkSession.objects.filter(
+        user_id__in=emp_ids, date__lte=max_date_str, status__in=['IN_PROGRESS', 'PAUSED']
+    ).values_list('user_id', 'date'):
+        active_ws_dates_by_user.setdefault(int(uid), []).append(d_str or '')
+
+    active_tl_dates_by_user = {}
+    for uid, d_str in TaskLog.objects.filter(
+        user_id__in=emp_ids, date__lte=max_date_str, status__in=['IN_PROGRESS', 'PAUSED']
+    ).values_list('user_id', 'date'):
+        active_tl_dates_by_user.setdefault(int(uid), []).append(d_str or '')
 
     for emp in employees:
-        events = storage.get_events_for_user(emp.id)
+        events = events_by_user.get(emp.id, [])
         for check_date in dates_to_check:
-            emp_shift = get_employee_shift_for_date(emp, check_date)
+            check_date_str = check_date.isoformat()
+            emp_shift = get_employee_shift_for_date(
+                emp, check_date, entry_override=entries_by_user_date.get((emp.id, check_date_str), {})
+            )
             cutoff_dt = emp_shift.slot_out_dt
             cutoff_utc = cutoff_dt.astimezone(timezone.utc)
 
@@ -413,17 +450,12 @@ def close_all_active_sessions_at_cutoff(target_date=None, now_ist=None, force=Fa
             metrics = calculate_day_metrics(day_events, cutoff_utc, user=emp, target_date=check_date, shift=emp_shift)
             has_active_attendance = metrics.get('status') in ['Working', 'On Break']
 
-            check_date_str = check_date.isoformat()
-            has_active_work_sessions = WorkSession.objects.filter(
-                user_id=emp.id,
-                date__lte=check_date_str,
-                status__in=['IN_PROGRESS', 'PAUSED']
-            ).exists()
-            has_active_task_logs = TaskLog.objects.filter(
-                user_id=emp.id,
-                date__lte=check_date_str,
-                status__in=['IN_PROGRESS', 'PAUSED']
-            ).exists()
+            has_active_work_sessions = any(
+                (not d_s or d_s <= check_date_str) for d_s in active_ws_dates_by_user.get(emp.id, [])
+            )
+            has_active_task_logs = any(
+                (not d_s or d_s <= check_date_str) for d_s in active_tl_dates_by_user.get(emp.id, [])
+            )
 
             if has_active_attendance or has_active_work_sessions or has_active_task_logs:
                 res = close_single_user_at_cutoff(emp.id, check_date, cutoff_utc, source="scheduler")

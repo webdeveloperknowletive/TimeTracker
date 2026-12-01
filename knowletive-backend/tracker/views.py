@@ -1424,17 +1424,143 @@ def admin_dashboard(request):
         return Response({'error': 'Admin permissions required.'}, status=403)
         
     from .auto_closure_service import close_all_active_sessions_at_cutoff, get_current_ist_time
-    from datetime import time as dt_time
     now_ist = get_current_ist_time()
     now_utc = now_ist.astimezone(timezone.utc)
     today_ist_date = now_ist.date()
+    today_ist_str = today_ist_date.isoformat()
 
     # Enforce dynamic per-employee cutoff closure
     close_all_active_sessions_at_cutoff(now_ist=now_ist)
 
-    users = User.objects.filter(role='EMPLOYEE').order_by('first_name', 'last_name')
+    users = list(User.objects.filter(role='EMPLOYEE').order_by('first_name', 'last_name'))
+    user_ids = [u.id for u in users]
     all_events = storage.get_all_events()
     settings = storage.get_settings()
+
+    # Batch-load shift snapshots, projects, active WorkSessions, active TaskLogs, and today's fallback history (no N+1)
+    today_entries_by_user = {}
+    projects_by_name = {}
+    active_ws_by_user = {}
+    active_tl_by_user = {}
+    today_ws_by_user = {}
+    today_tl_by_user = {}
+
+    if user_ids:
+        for entry in TimesheetEntry.objects.filter(
+            user_id__in=user_ids, date=today_ist_str
+        ).values('user_id', 'date', 'slot_in_time', 'slot_out_time', 'grace_minutes'):
+            today_entries_by_user[int(entry['user_id'])] = entry
+
+        for proj in Project.objects.all().only('project_id', 'name'):
+            if proj.name and proj.name.strip():
+                projects_by_name[proj.name.strip().lower()] = proj.project_id
+
+        ws_qs = (
+            WorkSession.objects.filter(user_id__in=user_ids, status__in=['IN_PROGRESS', 'PAUSED'])
+            .select_related('task', 'task__project')
+            .order_by('-updated_at', '-start_time')
+        )
+        for ws in ws_qs:
+            uid = ws.user_id
+            prev = active_ws_by_user.get(uid)
+            if prev is None or (ws.status == 'IN_PROGRESS' and prev.status != 'IN_PROGRESS'):
+                active_ws_by_user[uid] = ws
+
+        tl_qs = TaskLog.objects.filter(
+            user_id__in=user_ids, status__in=['IN_PROGRESS', 'PAUSED']
+        ).order_by('-updated_at', '-start_time')
+        for tl in tl_qs:
+            uid = tl.user_id
+            prev = active_tl_by_user.get(uid)
+            if prev is None or (tl.status == 'IN_PROGRESS' and prev.status != 'IN_PROGRESS'):
+                active_tl_by_user[uid] = tl
+
+        # Today's latest tasks/sessions for "On Break" employees whose previous task ended before the break
+        for ws in (
+            WorkSession.objects.filter(user_id__in=user_ids, date=today_ist_str)
+            .select_related('task', 'task__project')
+            .order_by('-end_time', '-updated_at', '-start_time')
+        ):
+            today_ws_by_user.setdefault(ws.user_id, ws)
+
+        for tl in TaskLog.objects.filter(
+            user_id__in=user_ids, date=today_ist_str
+        ).order_by('-end_time', '-updated_at', '-start_time'):
+            today_tl_by_user.setdefault(tl.user_id, tl)
+
+    def _resolve_live_project(uid, emp_status):
+        if emp_status not in ('Working', 'On Break'):
+            return {
+                'current_project_id': None,
+                'current_project_name': None,
+                'current_task_id': None,
+                'current_task_name': None,
+                'current_task_status': None,
+            }
+
+        ws = active_ws_by_user.get(uid)
+        tl = active_tl_by_user.get(uid)
+
+        # When Working, only count actively running/paused sessions; when On Break, fall back to last active task today
+        if emp_status == 'On Break' and ws is None and tl is None:
+            ws = today_ws_by_user.get(uid)
+            tl = today_tl_by_user.get(uid)
+
+        if ws is None and tl is None:
+            return {
+                'current_project_id': None,
+                'current_project_name': None,
+                'current_task_id': None,
+                'current_task_name': None,
+                'current_task_status': None,
+            }
+
+        # Decide whether WorkSession or TaskLog represents the active record (prefer IN_PROGRESS, then newer timestamp)
+        use_ws = ws is not None
+        if ws is not None and tl is not None:
+            if tl.status == 'IN_PROGRESS' and ws.status != 'IN_PROGRESS':
+                use_ws = False
+            elif ws.status == tl.status:
+                ws_ts = ws.updated_at or ws.start_time or ''
+                tl_ts = tl.updated_at or tl.start_time or ''
+                if tl_ts > ws_ts and ws.task_log_id != tl.task_id:
+                    use_ws = False
+
+        if use_ws and ws is not None:
+            task_obj = getattr(ws, 'task', None)
+            proj_obj = getattr(task_obj, 'project', None) if task_obj else None
+            c_task_id = task_obj.task_id if task_obj else (ws.task_log_id or ws.session_id)
+            c_task_name = task_obj.title if task_obj else (tl.task_name if tl else None)
+            c_task_status = ws.status
+
+            if proj_obj and (proj_obj.name or '').strip():
+                c_proj_id = proj_obj.project_id
+                c_proj_name = proj_obj.name.strip()
+            elif tl and ws.task_log_id == tl.task_id and (tl.project_name or '').strip():
+                c_proj_name = tl.project_name.strip()
+                c_proj_id = (tl.project_id or '').strip() or projects_by_name.get(c_proj_name.lower())
+            else:
+                c_proj_id = None
+                c_proj_name = 'Unassigned'
+        else:
+            c_task_id = tl.project_task_id or tl.task_id
+            c_task_name = tl.task_name
+            c_task_status = tl.status
+            raw_pname = (tl.project_name or '').strip()
+            if raw_pname:
+                c_proj_name = raw_pname
+                c_proj_id = (tl.project_id or '').strip() or projects_by_name.get(raw_pname.lower())
+            else:
+                c_proj_id = None
+                c_proj_name = 'Unassigned'
+
+        return {
+            'current_project_id': c_proj_id,
+            'current_project_name': c_proj_name,
+            'current_task_id': c_task_id,
+            'current_task_name': c_task_name,
+            'current_task_status': c_task_status,
+        }
 
     user_data = []
     active_count = 0
@@ -1442,7 +1568,7 @@ def admin_dashboard(request):
     missing_clockout_count = 0
 
     for u in users:
-        u_shift = get_employee_shift_for_date(u, today_ist_date)
+        u_shift = get_employee_shift_for_date(u, today_ist_date, entry_override=today_entries_by_user.get(u.id, {}))
         u_events = [
             e for e in all_events 
             if int(e.get('user_id', -1)) == u.id and parse_iso_utc(e['timestamp']) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == today_ist_date
@@ -1476,6 +1602,8 @@ def admin_dashboard(request):
             is_missing_clockout = True
             missing_clockout_count += 1
 
+        proj_info = _resolve_live_project(u.id, status)
+
         user_data.append({
             'id': u.id,
             'employee_id': u.employee_id or f"EMP{u.id:03d}",
@@ -1490,6 +1618,11 @@ def admin_dashboard(request):
             'grace_minutes': u_shift.grace_minutes,
             'shift_display': u_shift.shift_display,
             'status': status,
+            'current_project_id': proj_info['current_project_id'],
+            'current_project_name': proj_info['current_project_name'],
+            'current_task_id': proj_info['current_task_id'],
+            'current_task_name': proj_info['current_task_name'],
+            'current_task_status': proj_info['current_task_status'],
             'start_time': metrics['start_time'],
             'end_time': metrics['end_time'],
             'total_work_seconds': metrics['total_work_seconds'],
@@ -1504,7 +1637,7 @@ def admin_dashboard(request):
         
     return Response({
         'overview': {
-            'total_employees': users.count(),
+            'total_employees': len(users),
             'active_now': active_count,
             'late_today': late_count,
             'missing_clockouts': missing_clockout_count

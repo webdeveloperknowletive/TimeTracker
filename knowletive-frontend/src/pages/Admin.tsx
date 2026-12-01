@@ -253,6 +253,34 @@ export default function Admin() {
     loadAllAdminData();
   }, [currentUser, navigate]);
 
+  // Silent live-attendance polling while viewing Live Attendance (avoids duplicate/background requests)
+  const livePollInFlightRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (currentUser.role !== 'ADMIN' || activeTab !== 'attendance' || attendanceSubView !== 'live') {
+      return;
+    }
+
+    const refreshLiveAttendance = async () => {
+      if (document.hidden || livePollInFlightRef.current) return;
+      livePollInFlightRef.current = true;
+      try {
+        const dashRes = await api.get('/admin/dashboard/');
+        setDashboardData(dashRes.data);
+      } catch {
+        // Keep existing dashboard data if transient poll fails
+      } finally {
+        livePollInFlightRef.current = false;
+      }
+    };
+
+    const intervalId = setInterval(refreshLiveAttendance, 15000);
+    window.addEventListener('focus', refreshLiveAttendance);
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('focus', refreshLiveAttendance);
+    };
+  }, [currentUser.role, activeTab, attendanceSubView]);
+
   const loadAllAdminData = async () => {
     setLoading(true);
     try {
@@ -672,7 +700,9 @@ export default function Admin() {
       const matchesSearch = !q || 
         (u.name && u.name.toLowerCase().includes(q)) ||
         (u.email && u.email.toLowerCase().includes(q)) ||
-        (u.employee_id && u.employee_id.toLowerCase().includes(q));
+        (u.employee_id && u.employee_id.toLowerCase().includes(q)) ||
+        (u.current_project_name && u.current_project_name.toLowerCase().includes(q)) ||
+        (u.current_task_name && u.current_task_name.toLowerCase().includes(q));
       
       const matchesDept = !attendanceDeptFilter || u.department === attendanceDeptFilter;
 
@@ -1321,14 +1351,15 @@ export default function Admin() {
             </div>
 
             {/* Attendance Table */}
-            <div className="clay-card-flat overflow-hidden">
-              <table className="w-full text-left text-sm">
+            <div className="clay-card-flat overflow-x-auto">
+              <table className="w-full text-left text-sm min-w-[1020px]">
                 <thead>
                   <tr className="border-b border-slate-200/80 text-slate-600 text-[11px] uppercase tracking-wider bg-slate-50/90 font-bold">
                     <th className="py-3.5 px-4">Emp ID</th>
                     <th className="py-3.5 px-4">Employee</th>
                     <th className="py-3.5 px-4">Shift Slot</th>
                     <th className="py-3.5 px-4">Status</th>
+                    <th className="py-3.5 px-4">Current Project</th>
                     <th className="py-3.5 px-4">Clock-In (IST)</th>
                     <th className="py-3.5 px-4">Clock-Out (IST)</th>
                     <th className="py-3.5 px-4 text-right">Work Time</th>
@@ -1338,7 +1369,7 @@ export default function Admin() {
                 <tbody className="divide-y divide-slate-100">
                   {loading && (
                     <tr>
-                      <td colSpan={8} className="py-12 text-center text-slate-500">
+                      <td colSpan={9} className="py-12 text-center text-slate-500">
                         <RefreshCw size={24} className="mx-auto mb-2 text-indigo-600 animate-spin" />
                         <p className="font-semibold text-xs text-slate-700">Loading live attendance records...</p>
                       </td>
@@ -1392,6 +1423,75 @@ export default function Admin() {
                           )}
                         </div>
                       </td>
+                      <td className="py-3.5 px-4 max-w-[220px]">
+                        {(!u.status || u.status === 'Not Started') ? (
+                          <span className="text-slate-400 font-mono">-</span>
+                        ) : u.status === 'Ended' ? (
+                          u.current_project_name ? (
+                            <div className="flex flex-col gap-0.5 min-w-0">
+                              <span
+                                className="clay-pill px-2.5 py-0.5 text-[11px] font-semibold bg-slate-100 text-slate-700 border-slate-200 max-w-[200px] truncate inline-block"
+                                title={u.current_task_name ? `${u.current_project_name} — ${u.current_task_name}` : u.current_project_name}
+                              >
+                                {u.current_project_name}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400 font-mono">-</span>
+                          )
+                        ) : u.status === 'On Break' ? (
+                          u.current_project_name ? (
+                            <div className="flex flex-col gap-1 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`clay-pill px-2.5 py-0.5 text-[11px] font-bold max-w-[165px] truncate inline-block ${
+                                    u.current_project_name === 'Unassigned'
+                                      ? 'bg-slate-100 text-slate-600 border-slate-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200/90'
+                                  }`}
+                                  title={u.current_task_name ? `${u.current_project_name} (On Break) — ${u.current_task_name}` : `${u.current_project_name} (On Break)`}
+                                >
+                                  {u.current_project_name}
+                                </span>
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-100/90 text-amber-800 border border-amber-200/80 shrink-0">
+                                  On Break
+                                </span>
+                              </div>
+                              {u.current_task_name && (
+                                <span className="text-[10px] text-slate-400 truncate max-w-[200px]" title={u.current_task_name}>
+                                  {u.current_task_name}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="clay-pill px-2.5 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-500 border-slate-200/80">
+                              No Active Project
+                            </span>
+                          )
+                        ) : u.current_project_name ? (
+                          <div className="flex flex-col gap-0.5 min-w-0">
+                            <span
+                              className={`clay-pill px-2.5 py-0.5 text-[11px] font-bold max-w-[200px] truncate inline-block ${
+                                u.current_project_name === 'Unassigned'
+                                  ? 'bg-slate-100 text-slate-700 border-slate-200'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200/80'
+                              }`}
+                              title={u.current_task_name ? `${u.current_project_name} — ${u.current_task_name}` : u.current_project_name}
+                            >
+                              {u.current_project_name}
+                            </span>
+                            {u.current_task_name && (
+                              <span className="text-[10px] text-slate-500 truncate max-w-[200px]" title={u.current_task_name}>
+                                {u.current_task_name}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="clay-pill px-2.5 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-500 border-slate-200/80">
+                            No Active Project
+                          </span>
+                        )}
+                      </td>
                       <td className="py-3.5 px-4 font-mono text-slate-700 font-medium">
                         {u.start_time ? new Date(u.start_time).toLocaleTimeString() : '--:--'}
                       </td>
@@ -1408,7 +1508,7 @@ export default function Admin() {
                   ))}
                   {!loading && filteredAttendanceUsers.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="py-12 text-center text-slate-400">
+                      <td colSpan={9} className="py-12 text-center text-slate-400">
                         <Users size={32} className="mx-auto mb-2 text-slate-300" />
                         <p className="font-bold text-slate-700 text-sm">No employee attendance matches your search.</p>
                         <p className="text-xs text-slate-400 mt-1">Try clearing your filters or check back later.</p>
