@@ -459,7 +459,7 @@ export default function AdminTeamOverview() {
               {data?.summary?.late_arrivals_count ?? 0}
             </div>
             <p className="text-[11px] font-medium text-slate-400">
-              &gt; 10:35 AM IST cutoff
+              Clock-in past shift grace
             </p>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600 shadow-sm shrink-0">
@@ -495,7 +495,7 @@ export default function AdminTeamOverview() {
               {data?.summary?.half_days_count ?? 0}
             </div>
             <p className="text-[11px] font-medium text-slate-400">
-              1:00 PM – 7:30 PM IST cutoff
+              Ended workday &lt; 8h work
             </p>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shadow-sm shrink-0">
@@ -828,7 +828,7 @@ export default function AdminTeamOverview() {
               Employee Activity
             </h3>
             <p className="text-xs text-slate-500 font-medium">
-              Breaks excluded from work time • Office hours 10:30 AM–7:30 PM IST
+              Breaks excluded from work time • Per-employee IST shifts (8h work + 1h break)
             </p>
           </div>
           {highlightStatus && (

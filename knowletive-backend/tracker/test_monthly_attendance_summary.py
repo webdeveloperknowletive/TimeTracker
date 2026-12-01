@@ -32,7 +32,10 @@ class MonthlyAttendanceSummaryTests(TestCase):
             role='EMPLOYEE',
             first_name='Alice',
             last_name='Smith',
-            employee_id='EMP_ATT_01'
+            employee_id='EMP_ATT_01',
+            slot_in_time='10:30',
+            slot_out_time='19:30',
+            grace_minutes=5,
         )
         self.employee2 = User.objects.create_user(
             username='emp_bob',
@@ -41,7 +44,10 @@ class MonthlyAttendanceSummaryTests(TestCase):
             role='EMPLOYEE',
             first_name='Bob',
             last_name='Jones',
-            employee_id='EMP_ATT_02'
+            employee_id='EMP_ATT_02',
+            slot_in_time='10:30',
+            slot_out_time='19:30',
+            grace_minutes=5,
         )
         self.token_emp1 = Token.objects.create(user=self.employee1)
         self.token_emp2 = Token.objects.create(user=self.employee2)

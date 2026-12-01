@@ -1,24 +1,22 @@
 """
 Auto-Closure Service for Knowletive TimeTracker.
-Authoritative implementation of the 7:30 PM Asia/Kolkata (IST) workday cutoff.
+Authoritative implementation of per-employee dynamic workday cutoffs in Asia/Kolkata (IST).
 
 Rules:
-1. Office Schedule: 10:30 AM – 7:30 PM IST.
-2. Grace Period: through 10:35:00 AM IST. Clock-in <= 10:35:00 AM is on-time; later is late.
-3. Workday Cutoff: Exactly 19:30:00 IST (7:30:00 PM IST = 14:00:00 UTC).
-4. Automatic Closure:
-   - At or after 7:30 PM IST, any active attendance, open task work segment, and break segment
-     for that workday are closed using the exact cutoff timestamp (19:30:00 IST = 14:00:00 UTC),
-     NEVER the scheduler execution time.
-   - Saves final durations and writes an END_WORK event stamped with 19:30:00 IST.
+1. Per-Employee Shift Window: Resolved dynamically via `get_employee_shift_for_date(user, ist_date)`
+   using TimesheetEntry snapshots (historical) -> User profile fields -> system defaults (10:00 AM - 7:00 PM IST, 5m grace).
+2. Workday Cutoff: Each employee's `slot_out_dt` (e.g. 5:00 PM IST for an 8:00 AM shift, 7:00 PM IST for 10:00 AM).
+3. Automatic Closure:
+   - At or after the employee's `slot_out_dt`, any active attendance, open task work segment, and break segment
+     for that workday are closed using the exact `slot_out_dt` timestamp, NEVER the scheduler execution time.
+   - Saves final durations and writes an END_WORK event stamped with `slot_out_dt`.
    - Status becomes 'Ended' ("Workday Ended").
    - Tasks and projects are NOT automatically marked COMPLETED; unfinished tasks stay IN_PROGRESS.
-   - Manual End Workday and Sign Out before 7:30 PM are preserved with their actual timestamps.
-5. Enforcement:
+   - Manual End Workday and Sign Out before `slot_out_dt` are preserved with their actual timestamps.
+4. Enforcement:
    - Idempotent and thread/worker-safe.
    - Runs via background scheduler AND just-in-time on tracking reads/writes.
-   - Rejects stale browser/extension tracking requests attempting to restart closed sessions.
-   - Blocks new tracking actions after 7:30 PM IST until the next scheduled workday (10:30 AM IST).
+   - Blocks new tracking actions after `slot_out_dt` until the next scheduled shift.
 """
 
 import logging
@@ -29,12 +27,17 @@ from zoneinfo import ZoneInfo
 from django.db import transaction
 from django.core.cache import cache
 
+from .constants import DEFAULT_SLOT_IN_TIME, DEFAULT_SLOT_OUT_TIME, DEFAULT_GRACE_MINUTES
+from .shift_utils import get_employee_shift_for_date
+
 logger = logging.getLogger(__name__)
 
 IST_TZ = ZoneInfo("Asia/Kolkata")
-CUTOFF_TIME = time(19, 30, 0)       # 7:30:00 PM IST
-OFFICE_START_TIME = time(10, 30, 0) # 10:30:00 AM IST
-GRACE_CUTOFF_TIME = time(10, 35, 0) # 10:35:00 AM IST
+CUTOFF_TIME = DEFAULT_SLOT_OUT_TIME       # Default 7:00:00 PM IST
+OFFICE_START_TIME = DEFAULT_SLOT_IN_TIME  # Default 10:00:00 AM IST
+GRACE_CUTOFF_TIME = (
+    datetime.combine(date(2000, 1, 1), DEFAULT_SLOT_IN_TIME) + timedelta(minutes=DEFAULT_GRACE_MINUTES)
+).time()
 
 # For deterministic testing overrides
 _MOCK_NOW_OVERRIDE = None
@@ -62,16 +65,21 @@ def get_current_ist_time():
     return datetime.now(timezone.utc).astimezone(IST_TZ)
 
 
-def get_workday_cutoff_ist(target_date):
-    """Returns exactly 7:30:00 PM IST on the given date (as an aware datetime)."""
+def get_workday_cutoff_ist(target_date, user=None):
+    """
+    Returns the employee's cutoff datetime in IST on `target_date`.
+    Falls back to the system default cutoff (19:00:00 IST) if `user` is omitted.
+    """
     if isinstance(target_date, str):
         target_date = date.fromisoformat(target_date)
+    if user is not None:
+        return get_employee_shift_for_date(user, target_date).slot_out_dt
     return datetime.combine(target_date, CUTOFF_TIME, tzinfo=IST_TZ)
 
 
-def get_workday_cutoff_utc(target_date):
-    """Returns the UTC equivalent of 7:30:00 PM IST on target_date (14:00:00 UTC)."""
-    return get_workday_cutoff_ist(target_date).astimezone(timezone.utc)
+def get_workday_cutoff_utc(target_date, user=None):
+    """Returns the UTC equivalent of the employee's workday cutoff on `target_date`."""
+    return get_workday_cutoff_ist(target_date, user=user).astimezone(timezone.utc)
 
 
 def parse_iso_utc(ts_str):
@@ -90,41 +98,60 @@ def parse_iso_utc(ts_str):
 def is_tracking_action_allowed(user=None, now_ist=None):
     """
     Checks if time-tracking actions (START_WORK, START_BREAK, RESUME_WORK, task start/resume)
-    are permitted at the given IST time.
-    
+    are permitted at the given IST time according to the user's resolved shift schedule.
+
     Returns: (is_allowed: bool, reason: str, code: str)
     """
     if now_ist is None:
         now_ist = get_current_ist_time()
 
     today_date = now_ist.date()
-    cutoff_dt = get_workday_cutoff_ist(today_date)
+    shift = get_employee_shift_for_date(user, today_date)
 
-    # 1. Block after 7:30 PM IST on that day
-    if now_ist >= cutoff_dt:
-        return False, "Workday ended at 7:30 PM IST. Tracking is closed until the next scheduled workday at 10:30 AM IST.", "WORKDAY_CUTOFF"
-
-    # 2. Block if the employee has already concluded their workday for today
+    # Allow continuing an active overnight shift started yesterday if still before its cutoff
     if user and getattr(user, 'id', None):
         from .storage_adapter import storage
         from .views import calculate_day_metrics
+
         events = storage.get_events_for_user(user.id)
+        yesterday = today_date - timedelta(days=1)
+        prev_shift = get_employee_shift_for_date(user, yesterday)
+        if prev_shift.is_overnight and now_ist < prev_shift.slot_out_dt:
+            y_events = [
+                e for e in events
+                if parse_iso_utc(e.get('timestamp')) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == yesterday
+            ]
+            if y_events:
+                y_metrics = calculate_day_metrics(y_events, now_ist.astimezone(timezone.utc), user=user, target_date=yesterday, shift=prev_shift)
+                if y_metrics.get('status') in ['Working', 'On Break']:
+                    return True, "", ""
+
         today_events = [
             e for e in events
             if parse_iso_utc(e.get('timestamp')) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == today_date
         ]
-        metrics = calculate_day_metrics(today_events, now_ist.astimezone(timezone.utc))
+        metrics = calculate_day_metrics(today_events, now_ist.astimezone(timezone.utc), user=user, target_date=today_date, shift=shift)
         if metrics.get('status') == 'Ended':
             return False, "Your workday has already ended for today. New tracking is closed until the next scheduled workday.", "WORKDAY_ENDED"
+
+    # Block after the employee's scheduled shift cutoff (`slot_out_dt`)
+    if now_ist >= shift.slot_out_dt:
+        cutoff_label = shift.slot_out_dt.strftime("%I:%M %p IST").lstrip("0")
+        start_label = shift.slot_in_dt.strftime("%I:%M %p IST").lstrip("0")
+        return (
+            False,
+            f"Workday ended at {cutoff_label}. Tracking is closed until the next scheduled workday at {start_label}.",
+            "WORKDAY_CUTOFF",
+        )
 
     return True, "", ""
 
 
-def close_single_user_at_cutoff(user_id, target_date, cutoff_utc, source="auto_cutoff"):
+def close_single_user_at_cutoff(user_id, target_date, cutoff_utc=None, source="auto_cutoff"):
     """
     Closes active attendance, active work sessions, and active task logs for user_id on target_date
-    using the exact cutoff_utc timestamp.
-    
+    using the exact `cutoff_utc` timestamp (defaulting to the employee's `slot_out_dt`).
+
     Guarantees:
     - Atomically executed with lock protection.
     - Idempotent: repeated calls do nothing if already closed at cutoff.
@@ -136,8 +163,9 @@ def close_single_user_at_cutoff(user_id, target_date, cutoff_utc, source="auto_c
     from .views import calculate_day_metrics
 
     user_id = int(user_id)
-    cutoff_utc_str = cutoff_utc.isoformat().replace("+00:00", "Z")
-    target_date_str = target_date.isoformat() if isinstance(target_date, date) else str(target_date)
+    if isinstance(target_date, str):
+        target_date = date.fromisoformat(target_date)
+    target_date_str = target_date.isoformat()
 
     with storage._lock:
         with transaction.atomic():
@@ -145,19 +173,25 @@ def close_single_user_at_cutoff(user_id, target_date, cutoff_utc, source="auto_c
             if not user or user.role != 'EMPLOYEE':
                 return {'closed': False, 'reason': 'not_employee'}
 
-            # Check if user already clocked out today
+            shift = get_employee_shift_for_date(user, target_date)
+            if cutoff_utc is None:
+                cutoff_utc = shift.slot_out_dt.astimezone(timezone.utc)
+            cutoff_utc_str = cutoff_utc.isoformat().replace("+00:00", "Z")
+            cutoff_label = shift.slot_out_dt.strftime("%I:%M %p IST").lstrip("0")
+
+            # Check if user already clocked out for target_date
             events = storage.get_events_for_user(user_id)
             today_events = [
                 e for e in events
                 if parse_iso_utc(e.get('timestamp')) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == target_date
             ]
             today_events.sort(key=lambda x: x['timestamp'])
-            metrics = calculate_day_metrics(today_events, cutoff_utc)
+            metrics = calculate_day_metrics(today_events, cutoff_utc, user=user, target_date=target_date, shift=shift)
 
             is_already_ended = (metrics.get('status') == 'Ended')
             attendance_was_active = metrics.get('status') in ['Working', 'On Break']
 
-            # 1. Close any running or paused Project WorkSessions for target_date
+            # 1. Close any running or paused Project WorkSessions for target_date (or earlier)
             active_sessions = WorkSession.objects.filter(
                 user_id=user_id,
                 date__lte=target_date_str,
@@ -216,10 +250,10 @@ def close_single_user_at_cutoff(user_id, target_date, cutoff_utc, source="auto_c
                         action='SESSION_STOPPED',
                         actor=user,
                         actor_name=actor_name,
-                        details={'reason': f'Automatic workday cutoff at 7:30 PM IST ({source})'}
+                        details={'reason': f'Automatic workday cutoff at {cutoff_label} ({source})'}
                     )
 
-            # 2. Close any lingering generic TaskLogs for target_date
+            # 2. Close any lingering generic TaskLogs for target_date (or earlier)
             unclosed_tasklogs = TaskLog.objects.filter(
                 user_id=user_id,
                 status__in=['IN_PROGRESS', 'PAUSED']
@@ -260,13 +294,14 @@ def close_single_user_at_cutoff(user_id, target_date, cutoff_utc, source="auto_c
             # 3. Write attendance END_WORK event if attendance was active
             event_created = None
             if attendance_was_active:
-                # Double-check no END_WORK exists on this date to prevent duplicate events
-                existing_end = TimeEvent.objects.filter(
-                    user_id=user_id,
-                    event_type='END_WORK',
-                    timestamp__gte=cutoff_utc_str[:10]  # Same day
-                ).first()
-                if not existing_end:
+                has_end_for_shift = any(
+                    e.get('event_type') == 'END_WORK'
+                    and parse_iso_utc(e.get('timestamp'))
+                    and parse_iso_utc(e['timestamp']) >= parse_iso_utc(today_events[0]['timestamp'])
+                    for e in events
+                ) if today_events else False
+
+                if not has_end_for_shift:
                     event_created = storage.record_event(
                         user_id=user_id,
                         event_type='END_WORK',
@@ -274,7 +309,6 @@ def close_single_user_at_cutoff(user_id, target_date, cutoff_utc, source="auto_c
                         timestamp=cutoff_utc
                     )
             elif not is_already_ended and today_events:
-                # If there were events today but not marked Ended
                 last_ev = today_events[-1]
                 if last_ev.get('event_type') in ['START_WORK', 'START_BREAK', 'RESUME_WORK']:
                     event_created = storage.record_event(
@@ -296,89 +330,114 @@ def close_single_user_at_cutoff(user_id, target_date, cutoff_utc, source="auto_c
 
 def enforce_user_workday_cutoff(user_id, now_ist=None):
     """
-    Checks if user_id has any unclosed sessions that are past their 7:30 PM IST cutoff.
-    Closes them immediately and deterministically at 7:30:00 PM IST of that workday.
+    Checks if `user_id` has any unclosed sessions that are past their dynamic shift `slot_out_dt`.
+    Closes them immediately and deterministically at the employee's `slot_out_dt`.
     """
     if now_ist is None:
         now_ist = get_current_ist_time()
 
     today_date = now_ist.date()
-    cutoff_dt_today = get_workday_cutoff_ist(today_date)
-    cutoff_utc_today = cutoff_dt_today.astimezone(timezone.utc)
 
-    from .models import WorkSession, TaskLog, TimeEvent
+    from .models import User
     from .storage_adapter import storage
-    from .views import calculate_day_metrics
 
-    # Check for past unclosed dates
+    user = User.objects.filter(id=int(user_id)).first()
+    if not user or user.role != 'EMPLOYEE':
+        return
+
+    # 1. Check for past unclosed dates
     events = storage.get_events_for_user(user_id)
     if events:
-        first_dt = parse_iso_utc(events[0]['timestamp'])
         last_dt = parse_iso_utc(events[-1]['timestamp'])
         if last_dt:
             last_date = last_dt.astimezone(IST_TZ).date()
-            if last_date < today_date:
-                # Old unclosed session from yesterday or earlier
-                old_cutoff_utc = get_workday_cutoff_utc(last_date)
-                close_single_user_at_cutoff(user_id, last_date, old_cutoff_utc, source="past_cutoff_sync")
+            if last_date < today_date and events[-1].get('event_type') in ['START_WORK', 'START_BREAK', 'RESUME_WORK']:
+                old_shift = get_employee_shift_for_date(user, last_date)
+                if now_ist >= old_shift.slot_out_dt:
+                    close_single_user_at_cutoff(
+                        user_id,
+                        last_date,
+                        old_shift.slot_out_dt.astimezone(timezone.utc),
+                        source="past_cutoff_sync",
+                    )
 
-    # Check if today is past 7:30 PM IST
-    if now_ist >= cutoff_dt_today:
-        close_single_user_at_cutoff(user_id, today_date, cutoff_utc_today, source="auto_cutoff")
+    # 2. Check today's shift cutoff for this user
+    today_shift = get_employee_shift_for_date(user, today_date)
+    if now_ist >= today_shift.slot_out_dt:
+        close_single_user_at_cutoff(
+            user_id,
+            today_date,
+            today_shift.slot_out_dt.astimezone(timezone.utc),
+            source="auto_cutoff",
+        )
 
 
 def close_all_active_sessions_at_cutoff(target_date=None, now_ist=None, force=False):
     """
-    Iterates over all employee accounts and closes any sessions active at or past the 7:30 PM cutoff.
-    If target_date is not specified, defaults to today_date if now_ist >= 7:30 PM IST.
+    Iterates over all active employee accounts and closes any sessions whose resolved
+    per-employee shift cutoff (`slot_out_dt`) has been reached.
     """
     if now_ist is None:
         now_ist = get_current_ist_time()
 
     today_date = now_ist.date()
     effective_date = target_date or today_date
-    cutoff_dt = get_workday_cutoff_ist(effective_date)
-    cutoff_utc = cutoff_dt.astimezone(timezone.utc)
 
-    if not force and now_ist < cutoff_dt and effective_date == today_date:
-        # Not yet 7:30 PM on effective_date
-        return {'closed_count': 0, 'reason': 'before_cutoff', 'cutoff_ist': cutoff_dt.isoformat()}
-
-    from .models import User, WorkSession, TaskLog, TimeEvent
+    from .models import User, WorkSession, TaskLog
     from .storage_adapter import storage
     from .views import calculate_day_metrics
 
     employees = User.objects.filter(role='EMPLOYEE', is_active=True)
     closed_users = []
 
+    dates_to_check = [effective_date]
+    if target_date is None:
+        yesterday_date = effective_date - timedelta(days=1)
+        if yesterday_date not in dates_to_check:
+            dates_to_check.insert(0, yesterday_date)
+
     for emp in employees:
         events = storage.get_events_for_user(emp.id)
-        day_events = [
-            e for e in events
-            if parse_iso_utc(e.get('timestamp')) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == effective_date
-        ]
-        metrics = calculate_day_metrics(day_events, cutoff_utc)
-        has_active_attendance = metrics.get('status') in ['Working', 'On Break']
-        has_active_work_sessions = WorkSession.objects.filter(
-            user_id=emp.id,
-            status__in=['IN_PROGRESS', 'PAUSED']
-        ).exists()
-        has_active_task_logs = TaskLog.objects.filter(
-            user_id=emp.id,
-            status__in=['IN_PROGRESS', 'PAUSED']
-        ).exists()
+        for check_date in dates_to_check:
+            emp_shift = get_employee_shift_for_date(emp, check_date)
+            cutoff_dt = emp_shift.slot_out_dt
+            cutoff_utc = cutoff_dt.astimezone(timezone.utc)
 
-        if has_active_attendance or has_active_work_sessions or has_active_task_logs:
-            res = close_single_user_at_cutoff(emp.id, effective_date, cutoff_utc, source="scheduler")
-            if res.get('closed'):
-                closed_users.append(emp.id)
+            if not force and now_ist < cutoff_dt:
+                continue
+
+            day_events = [
+                e for e in events
+                if parse_iso_utc(e.get('timestamp')) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == check_date
+            ]
+            metrics = calculate_day_metrics(day_events, cutoff_utc, user=emp, target_date=check_date, shift=emp_shift)
+            has_active_attendance = metrics.get('status') in ['Working', 'On Break']
+
+            check_date_str = check_date.isoformat()
+            has_active_work_sessions = WorkSession.objects.filter(
+                user_id=emp.id,
+                date__lte=check_date_str,
+                status__in=['IN_PROGRESS', 'PAUSED']
+            ).exists()
+            has_active_task_logs = TaskLog.objects.filter(
+                user_id=emp.id,
+                date__lte=check_date_str,
+                status__in=['IN_PROGRESS', 'PAUSED']
+            ).exists()
+
+            if has_active_attendance or has_active_work_sessions or has_active_task_logs:
+                res = close_single_user_at_cutoff(emp.id, check_date, cutoff_utc, source="scheduler")
+                if res.get('closed') and emp.id not in closed_users:
+                    closed_users.append(emp.id)
 
     return {
         'closed_count': len(closed_users),
         'closed_users': closed_users,
-        'cutoff_ist': cutoff_dt.isoformat(),
-        'cutoff_utc': cutoff_utc.isoformat().replace("+00:00", "Z")
+        'checked_at_ist': now_ist.isoformat(),
     }
+
+
+run_auto_closure_check = close_all_active_sessions_at_cutoff
 
 
 # Background Scheduler Thread Management
@@ -389,28 +448,22 @@ _SCHEDULER_LOCK = threading.Lock()
 
 def _background_scheduler_loop():
     """
-    Background daemon loop that checks every 30 seconds.
-    If current IST time is at or past 7:30 PM (19:30:00 IST),
-    runs close_all_active_sessions_at_cutoff().
+    Background daemon loop that checks every 30 seconds across all employee shifts.
+    Any active employee whose current IST time >= their `slot_out_dt` is closed
+    at their exact shift cutoff timestamp.
     """
     global _SCHEDULER_RUNNING
-    logger.info("TimeTracker Workday Auto-Cutoff Background Scheduler started.")
+    logger.info("TimeTracker Dynamic Per-Employee Workday Auto-Cutoff Scheduler started.")
     while _SCHEDULER_RUNNING:
         try:
-            now_ist = get_current_ist_time()
-            today_date = now_ist.date()
-            cutoff_dt = get_workday_cutoff_ist(today_date)
-            # Only trigger if within the window after 7:30 PM IST (e.g. 19:30 to 23:59 IST)
-            if now_ist >= cutoff_dt:
-                # Use a lightweight cache lock so multiple server workers / threads don't collide
-                lock_acquired = cache.add(f"auto_cutoff_lock_{today_date.isoformat()}", "locked", timeout=45)
-                if lock_acquired:
-                    try:
-                        result = close_all_active_sessions_at_cutoff(target_date=today_date, now_ist=now_ist)
-                        if result.get('closed_count', 0) > 0:
-                            logger.info(f"Auto-Cutoff Scheduler closed {result['closed_count']} employee workdays at 7:30 PM IST: {result['closed_users']}")
-                    finally:
-                        pass
+            lock_acquired = cache.add("auto_cutoff_tick_lock", "locked", timeout=25)
+            if lock_acquired:
+                now_ist = get_current_ist_time()
+                result = close_all_active_sessions_at_cutoff(now_ist=now_ist)
+                if result.get('closed_count', 0) > 0:
+                    logger.info(
+                        f"Auto-Cutoff Scheduler closed {result['closed_count']} employee workdays at per-employee shift cutoffs: {result['closed_users']}"
+                    )
         except Exception as e:
             logger.error(f"Error in auto-cutoff scheduler loop: {e}", exc_info=True)
         pytime.sleep(30)
@@ -432,4 +485,3 @@ def stop_background_scheduler():
     global _SCHEDULER_RUNNING
     with _SCHEDULER_LOCK:
         _SCHEDULER_RUNNING = False
-

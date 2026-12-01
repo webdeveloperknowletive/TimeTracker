@@ -69,9 +69,9 @@ export function formatSlotTime(timeStr?: string | null): string {
 }
 
 export function formatShiftSlot(inTime?: string | null, outTime?: string | null): string {
-  if (!inTime && !outTime) return '10:30 AM – 07:30 PM';
-  const formattedIn = formatSlotTime(inTime) || '10:30 AM';
-  const formattedOut = formatSlotTime(outTime) || '07:30 PM';
+  if (!inTime && !outTime) return '10:00 AM – 07:00 PM';
+  const formattedIn = formatSlotTime(inTime) || '10:00 AM';
+  const formattedOut = formatSlotTime(outTime) || '07:00 PM';
   return `${formattedIn} – ${formattedOut}`;
 }
 

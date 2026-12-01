@@ -33,7 +33,14 @@ from .constants import (
     REQUIRED_WORKING_MINUTES,
     REQUIRED_WORK_SECONDS,
     BREAK_DURATION_MINUTES,
-    EXPECTED_OFFICE_HOURS
+    BREAK_DURATION_SECONDS,
+    EXPECTED_OFFICE_HOURS,
+    DEFAULT_GRACE_MINUTES,
+)
+from .shift_utils import (
+    calculate_slot_out_from_in,
+    get_employee_shift_for_date,
+    validate_hhmm_str,
 )
 
 IST_TZ = zoneinfo.ZoneInfo("Asia/Kolkata")
@@ -74,7 +81,7 @@ def parse_iso_utc(ts_str):
         return None
 
 
-def calculate_day_metrics(events_for_day, now_utc=None):
+def calculate_day_metrics(events_for_day, now_utc=None, user=None, target_date=None, shift=None):
     if now_utc is None:
         now_utc = datetime.now(timezone.utc)
     
@@ -139,18 +146,20 @@ def calculate_day_metrics(events_for_day, now_utc=None):
     completed_work_sec = int(total_work_seconds)
     completed_break_sec = int(total_break_seconds)
 
-    # Determine if events belong to today in IST
-    is_today = False
-    if now_utc and events_sorted:
-        first_ev_dt = parse_iso_utc(events_sorted[0]['timestamp'])
-        if first_ev_dt:
-            is_today = (first_ev_dt.astimezone(IST_TZ).date() == now_utc.astimezone(IST_TZ).date())
+    # Determine IST date for the events and resolve the employee's shift
+    first_ev_dt = parse_iso_utc(events_sorted[0]['timestamp']) if events_sorted else None
+    event_ist_date = target_date or (first_ev_dt.astimezone(IST_TZ).date() if first_ev_dt else now_utc.astimezone(IST_TZ).date())
+    is_today = (event_ist_date == now_utc.astimezone(IST_TZ).date())
 
-    # If currently active on today's date, add duration up to now (capped strictly at 7:30 PM IST cutoff)
-    if is_today and now_utc:
-        today_ist_d = now_utc.astimezone(IST_TZ).date()
-        from datetime import time as dt_time
-        cutoff_today_utc = datetime.combine(today_ist_d, dt_time(19, 30, 0), tzinfo=IST_TZ).astimezone(timezone.utc)
+    resolved_shift = shift
+    if resolved_shift is None:
+        resolved_shift = get_employee_shift_for_date(user, event_ist_date)
+
+    cutoff_today_utc = resolved_shift.slot_out_dt.astimezone(timezone.utc)
+    is_active_overnight = bool(resolved_shift.is_overnight and current_state in ['Working', 'On Break'] and now_utc < cutoff_today_utc)
+
+    # If currently active on today's date (or ongoing overnight shift), clamp open segment at employee's slot_out_dt
+    if (is_today or is_active_overnight) and now_utc:
         effective_now = min(now_utc, cutoff_today_utc)
 
         if current_state == 'Working' and state_start_dt:
@@ -239,19 +248,13 @@ def calculate_day_metrics(events_for_day, now_utc=None):
 
 def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None):
     """
-    Calculates monthly attendance summary for target_user in Asia/Kolkata (IST):
-    - Late Arrivals: first valid attendance clock-in of the day > 10:35:00 AM IST.
-      (Office start: 10:30 AM + 5 min grace = 10:35:00 AM IST cutoff).
-      First clock-in at or before 10:35:00 AM IST is on time.
-      First clock-in after 10:35:00 AM IST is late.
+    Calculates monthly attendance summary for target_user in Asia/Kolkata (IST)
+    using each day's resolved shift snapshot (TimesheetEntry -> User profile -> default 10:00-19:00 IST, 5m grace):
+    - Late Arrivals: first valid attendance clock-in of the day > shift.grace_cutoff_dt.
       Missing clock-in must not be counted as late.
       Count each attendance date once, even with multiple sessions or sign-ins.
-    - Completed 8 Hours: counted work duration for the day >= 8 hours (28800 seconds / REQUIRED_WORK_SECONDS).
-      Excludes breaks, paused attendance time, and time after End Workday or Sign Out.
-      Uses attendance work sessions, not task timers.
-      Combines valid sessions from the same day without counting overlapping time twice.
-      Splits sessions crossing midnight in IST correctly across calendar days.
-      Today qualifies once 8 hours are reached.
+    - Completed 8 Hours: counted dedicated work duration >= 8 hours (28800 seconds / REQUIRED_WORK_SECONDS).
+      Strictly excludes breaks, paused attendance time, and time after End Workday / Sign Out / shift cutoff.
     """
     if now_utc is None:
         now_utc = datetime.now(timezone.utc)
@@ -262,6 +265,9 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
     month_name = date(year, month, 1).strftime('%B %Y')
 
     all_events = storage.get_events_for_user(target_user.id)
+    timesheet_entries = storage.get_timesheet_entries_for_month(target_user.id, year, month)
+    entries_by_date = {e['date']: e for e in timesheet_entries}
+
     parsed_events = []
     for ev in all_events:
         ts_utc = parse_iso_utc(ev.get('timestamp'))
@@ -290,10 +296,16 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
                     work_intervals.append((current_work_start, ev_dt))
                 current_work_start = None
 
-    # If the user is currently working on today's date, include active elapsed segment up to now_utc
+    # If the user is currently working, cap open segment at that shift's slot_out_dt
     if current_work_start is not None and now_utc > current_work_start:
         if parsed_events and parsed_events[-1]['event_type'] in ['START_WORK', 'RESUME_WORK']:
-            work_intervals.append((current_work_start, now_utc))
+            active_start_date = current_work_start.astimezone(IST_TZ).date()
+            active_shift = get_employee_shift_for_date(
+                target_user, active_start_date, entry_override=entries_by_date.get(active_start_date.isoformat())
+            )
+            effective_end = min(now_utc, active_shift.slot_out_dt.astimezone(timezone.utc))
+            if effective_end > current_work_start:
+                work_intervals.append((current_work_start, effective_end))
 
     # Identify first valid attendance clock-in for each IST calendar date
     first_clock_in_by_date = {}
@@ -316,6 +328,7 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
         date_formatted = day_date.strftime('%d %b %Y')
         is_today = (day_date == today_ist)
         is_future = (day_date > today_ist)
+        day_shift = get_employee_shift_for_date(target_user, day_date, entry_override=entries_by_date.get(date_str))
 
         # Day boundaries in UTC based on Asia/Kolkata midnight
         day_start_ist = datetime(year, month, day_num, 0, 0, 0, tzinfo=IST_TZ)
@@ -348,17 +361,13 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
         first_clock_in_ist = first_clock_in_by_date.get(day_date)
         has_record = (first_clock_in_ist is not None or total_work_seconds > 0)
 
-        # Cutoff: 10:35:00 AM IST
-        # First clock-in at or before 10:35:00 AM IST is on time.
-        # First clock-in after 10:35:00 AM IST is late.
-        # Missing clock-in must not be counted as late.
+        # Dynamic shift arrival cutoff: slot_in_dt + grace_minutes
         is_late = False
         if first_clock_in_ist:
-            clock_in_time = first_clock_in_ist.time()
-            if clock_in_time > time(10, 35, 0):
+            if first_clock_in_ist > day_shift.grace_cutoff_dt:
                 is_late = True
 
-        completed_8h = (total_work_seconds >= REQUIRED_WORK_SECONDS)
+        completed_8h = (total_work_seconds >= day_shift.required_work_seconds)
         completed_9h = completed_8h  # Backwards compatibility alias
 
         if is_late:
@@ -438,7 +447,12 @@ def calculate_monthly_attendance_summary(target_user, year, month, now_utc=None)
             'completed_workday': completed_8h,
             'has_record': has_record,
             'is_today': is_today,
-            'attendance_result': result_str
+            'attendance_result': result_str,
+            'slot_in_time': day_shift.slot_in_str,
+            'slot_out_time': day_shift.slot_out_str,
+            'grace_minutes': day_shift.grace_minutes,
+            'shift_display': day_shift.shift_display,
+            'grace_cutoff_display': day_shift.grace_cutoff_dt.strftime('%I:%M %p').lstrip('0'),
         })
 
     return {
@@ -556,7 +570,10 @@ def login_view(request):
                 'department': user.department or 'General',
                 'designation': getattr(user, 'designation', '') or user.department or '',
                 'employment_status': user.employment_status,
-                'approval_status': user.approval_status
+                'approval_status': user.approval_status,
+                'slot_in_time': user.slot_in_time or '',
+                'slot_out_time': user.slot_out_time or '',
+                'grace_minutes': user.grace_minutes if user.grace_minutes is not None else DEFAULT_GRACE_MINUTES,
             }
         })
     except Exception as e:
@@ -894,7 +911,10 @@ def me_view(request):
             'department': user.department or 'General',
             'designation': getattr(user, 'designation', '') or user.department or '',
             'employment_status': user.employment_status,
-            'approval_status': user.approval_status
+            'approval_status': user.approval_status,
+            'slot_in_time': user.slot_in_time or '',
+            'slot_out_time': user.slot_out_time or '',
+            'grace_minutes': user.grace_minutes if user.grace_minutes is not None else DEFAULT_GRACE_MINUTES,
         }
     })
 
@@ -1005,14 +1025,34 @@ def status_view(request):
         dt = parse_iso_utc(ev['timestamp'])
         if dt and dt.astimezone(IST_TZ).date() == today_ist_date:
             today_events.append(ev)
-            
-    today_metrics = calculate_day_metrics(today_events, now_utc)
+
+    active_date = today_ist_date
+    active_shift = get_employee_shift_for_date(request.user, today_ist_date)
+    active_events = today_events
+
+    # Support active overnight shifts started yesterday before today's shift starts
+    if not today_events:
+        yesterday_date = today_ist_date - timedelta(days=1)
+        prev_shift = get_employee_shift_for_date(request.user, yesterday_date)
+        if prev_shift.is_overnight and now_ist < prev_shift.slot_out_dt:
+            y_events = [
+                ev for ev in events
+                if parse_iso_utc(ev['timestamp']) and parse_iso_utc(ev['timestamp']).astimezone(IST_TZ).date() == yesterday_date
+            ]
+            if y_events:
+                y_metrics = calculate_day_metrics(y_events, now_utc, user=request.user, target_date=yesterday_date, shift=prev_shift)
+                if y_metrics.get('status') in ['Working', 'On Break']:
+                    active_date = yesterday_date
+                    active_shift = prev_shift
+                    active_events = y_events
+
+    today_metrics = calculate_day_metrics(active_events, now_utc, user=request.user, target_date=active_date, shift=active_shift)
 
     # Active or paused task details
     raw_active = storage.get_active_task_for_user(request.user.id)
     active_task = None
     if raw_active:
-        dur_sec = storage.calculate_task_duration(raw_active, now_utc)
+        dur_sec = storage.calculate_task_duration(raw_active, now_utc, user=request.user)
         closed_sec = int(raw_active.get('duration_seconds') or 0)
         eps = ensure_employee_project_status(request.user, raw_active['project_name'], starting_work=False)
         active_task = {
@@ -1043,7 +1083,7 @@ def status_view(request):
             e for e in events 
             if parse_iso_utc(e['timestamp']) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == target_date
         ]
-        metrics = calculate_day_metrics(day_events, now_utc if target_date == today_ist_date else None)
+        metrics = calculate_day_metrics(day_events, now_utc if target_date == today_ist_date else None, user=request.user, target_date=target_date)
         weekly_history.append({
             'date': target_date.isoformat(),
             'status': metrics['status'],
@@ -1054,6 +1094,12 @@ def status_view(request):
         })
 
     settings = storage.get_settings()
+    settings_with_shift = {
+        **settings,
+        'work_start_time': active_shift.slot_in_str,
+        'work_end_time': active_shift.slot_out_str,
+    }
+    remaining_work_sec = max(0, active_shift.required_work_seconds - today_metrics['total_work_seconds'])
     
     return Response({
         'server_time': now_utc.isoformat().replace("+00:00", "Z"),
@@ -1071,7 +1117,18 @@ def status_view(request):
         'today_events': today_metrics['events'],
         'weekly_history': weekly_history,
         'user_role': request.user.role,
-        'settings': settings
+        'settings': settings_with_shift,
+        'shift_start_ist': active_shift.slot_in_dt.isoformat(),
+        'shift_end_ist': active_shift.slot_out_dt.isoformat(),
+        'grace_cutoff_ist': active_shift.grace_cutoff_dt.isoformat(),
+        'shift_in_time': active_shift.slot_in_str,
+        'shift_out_time': active_shift.slot_out_str,
+        'grace_minutes': active_shift.grace_minutes,
+        'shift_display': active_shift.shift_display,
+        'required_work_seconds': active_shift.required_work_seconds,
+        'break_allowance_seconds': active_shift.break_allowance_seconds,
+        'remaining_work_seconds': remaining_work_sec,
+        'full_day_completed': today_metrics['total_work_seconds'] >= active_shift.required_work_seconds,
     })
 
 
@@ -1107,8 +1164,23 @@ def action_view(request):
     ]
     today_events.sort(key=lambda x: x['timestamp'])
 
+    eval_date = today_ist_date
+    eval_events = today_events
+    if not today_events and action in ['START_BREAK', 'RESUME_WORK', 'END_WORK']:
+        yesterday_date = today_ist_date - timedelta(days=1)
+        prev_shift = get_employee_shift_for_date(request.user, yesterday_date)
+        if prev_shift.is_overnight and now_ist < prev_shift.slot_out_dt:
+            y_events = [
+                e for e in events
+                if parse_iso_utc(e['timestamp']) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == yesterday_date
+            ]
+            y_events.sort(key=lambda x: x['timestamp'])
+            if y_events:
+                eval_date = yesterday_date
+                eval_events = y_events
+
     # Determine current status
-    metrics = calculate_day_metrics(today_events, now_utc)
+    metrics = calculate_day_metrics(eval_events, now_utc, user=request.user, target_date=eval_date)
     current_status = metrics['status']
 
     # State machine transition validation
@@ -1201,6 +1273,10 @@ def action_view(request):
         )
         return Response({'success': True, 'event': close_res.get('event'), 'status': 'Ended', 'server_time': now_utc_str})
 
+    # Snapshot current shift onto TimesheetEntry when starting workday
+    if action == 'START_WORK':
+        storage.ensure_attendance_slot_snapshot(request.user.id, today_ist_date.isoformat())
+
     # Server writes timestamp, ignores any client timestamp
     res = storage.record_event(request.user.id, action, source=source, timestamp=now_utc)
     return Response({'success': True, 'event': res, 'server_time': now_utc_str})
@@ -1277,6 +1353,7 @@ def admin_monthly_attendance_summary_view(request):
     emp_summaries = []
     for emp in employees:
         summary = calculate_monthly_attendance_summary(emp, year, month, now_utc)
+        emp_shift = get_employee_shift_for_date(emp, now_ist.date())
         emp_summaries.append({
             'id': emp.id,
             'employee_id': emp.employee_id or f"EMP{emp.id:03d}",
@@ -1284,6 +1361,10 @@ def admin_monthly_attendance_summary_view(request):
             'email': emp.email,
             'department': emp.department or 'General',
             'designation': getattr(emp, 'designation', '') or '',
+            'slot_in_time': emp_shift.slot_in_str,
+            'slot_out_time': emp_shift.slot_out_str,
+            'grace_minutes': emp_shift.grace_minutes,
+            'shift_display': emp_shift.shift_display,
             'late_arrivals_count': summary['late_arrivals_count'],
             'completed_8_hours_count': summary['completed_8_hours_count'],
             'completed_9_hours_count': summary['completed_9_hours_count'],
@@ -1317,19 +1398,12 @@ def admin_dashboard(request):
     now_utc = now_ist.astimezone(timezone.utc)
     today_ist_date = now_ist.date()
 
-    # Enforce cutoff closure for all employees if past 7:30 PM IST
+    # Enforce dynamic per-employee cutoff closure
     close_all_active_sessions_at_cutoff(now_ist=now_ist)
 
     users = User.objects.filter(role='EMPLOYEE').order_by('first_name', 'last_name')
     all_events = storage.get_all_events()
     settings = storage.get_settings()
-
-    # Parse office hours for late/early comparison (10:30 AM – 7:30 PM IST)
-    work_start_h, work_start_m = map(int, settings.get('work_start_time', '10:30').split(':'))
-    work_end_h, work_end_m = map(int, settings.get('work_end_time', '19:30').split(':'))
-    
-    office_start_dt = now_ist.replace(hour=work_start_h, minute=work_start_m, second=0, microsecond=0)
-    office_end_dt = now_ist.replace(hour=work_end_h, minute=work_end_m, second=0, microsecond=0)
 
     user_data = []
     active_count = 0
@@ -1337,31 +1411,37 @@ def admin_dashboard(request):
     missing_clockout_count = 0
 
     for u in users:
+        u_shift = get_employee_shift_for_date(u, today_ist_date)
         u_events = [
             e for e in all_events 
             if int(e.get('user_id', -1)) == u.id and parse_iso_utc(e['timestamp']) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == today_ist_date
         ]
-        metrics = calculate_day_metrics(u_events, now_utc)
+        metrics = calculate_day_metrics(u_events, now_utc, user=u, target_date=today_ist_date, shift=u_shift)
         
         status = metrics['status']
         if status in ['Working', 'On Break']:
             active_count += 1
 
         is_late_start = False
+        late_minutes = 0
         if metrics['start_time']:
             start_dt = parse_iso_utc(metrics['start_time']).astimezone(IST_TZ)
-            if start_dt > office_start_dt + timedelta(minutes=5):
+            if start_dt > u_shift.grace_cutoff_dt:
                 is_late_start = True
                 late_count += 1
+                late_minutes = max(1, int((start_dt - u_shift.grace_cutoff_dt).total_seconds() // 60))
 
         is_early_finish = False
+        early_going_minutes = 0
         if metrics['end_time']:
             end_dt = parse_iso_utc(metrics['end_time']).astimezone(IST_TZ)
-            if end_dt < office_end_dt - timedelta(minutes=10):
-                is_early_finish = True
+            if end_dt < u_shift.slot_out_dt:
+                early_going_minutes = int((u_shift.slot_out_dt - end_dt).total_seconds() // 60)
+                if early_going_minutes >= 10 or metrics['total_work_seconds'] < u_shift.required_work_seconds:
+                    is_early_finish = True
 
         is_missing_clockout = False
-        if status in ['Working', 'On Break'] and now_ist > office_end_dt + timedelta(hours=1):
+        if status in ['Working', 'On Break'] and now_ist > u_shift.slot_out_dt:
             is_missing_clockout = True
             missing_clockout_count += 1
 
@@ -1374,13 +1454,20 @@ def admin_dashboard(request):
             'role': u.role,
             'employment_status': u.employment_status,
             'is_active': u.is_active,
+            'slot_in_time': u_shift.slot_in_str,
+            'slot_out_time': u_shift.slot_out_str,
+            'grace_minutes': u_shift.grace_minutes,
+            'shift_display': u_shift.shift_display,
             'status': status,
             'start_time': metrics['start_time'],
             'end_time': metrics['end_time'],
             'total_work_seconds': metrics['total_work_seconds'],
             'total_break_seconds': metrics['total_break_seconds'],
             'is_late_start': is_late_start,
+            'late_minutes': late_minutes,
             'is_early_finish': is_early_finish,
+            'is_early_going': is_early_finish,
+            'early_going_minutes': early_going_minutes,
             'is_missing_clockout': is_missing_clockout
         })
         
@@ -1407,22 +1494,31 @@ def user_management(request):
         return Response({'error': 'Admin permissions required.'}, status=403)
         
     if request.method == 'GET':
+        from .auto_closure_service import get_current_ist_time
+        today_ist_d = get_current_ist_time().date()
         users = User.objects.all().order_by('id')
-        data = [{
-            'id': u.id,
-            'employee_id': u.employee_id or (f"EMP{u.id:03d}" if u.role == 'EMPLOYEE' else ''),
-            'name': f"{u.first_name} {u.last_name}".strip() or u.username,
-            'first_name': u.first_name,
-            'last_name': u.last_name,
-            'email': u.email,
-            'department': u.department,
-            'designation': getattr(u, 'designation', '') or u.department or '',
-            'role': u.role,
-            'employment_status': u.employment_status,
-            'approval_status': u.approval_status,
-            'is_active': u.is_active,
-            'date_joined': u.date_joined.isoformat() if u.date_joined else None
-        } for u in users]
+        data = []
+        for u in users:
+            resolved_shift = get_employee_shift_for_date(u, today_ist_d)
+            data.append({
+                'id': u.id,
+                'employee_id': u.employee_id or (f"EMP{u.id:03d}" if u.role == 'EMPLOYEE' else ''),
+                'name': f"{u.first_name} {u.last_name}".strip() or u.username,
+                'first_name': u.first_name,
+                'last_name': u.last_name,
+                'email': u.email,
+                'department': u.department,
+                'designation': getattr(u, 'designation', '') or u.department or '',
+                'role': u.role,
+                'employment_status': u.employment_status,
+                'approval_status': u.approval_status,
+                'is_active': u.is_active,
+                'date_joined': u.date_joined.isoformat() if u.date_joined else None,
+                'slot_in_time': u.slot_in_time or '',
+                'slot_out_time': u.slot_out_time or '',
+                'grace_minutes': u.grace_minutes if u.grace_minutes is not None else DEFAULT_GRACE_MINUTES,
+                'shift_display': resolved_shift.shift_display,
+            })
         return Response({'users': data})
 
     elif request.method == 'POST':
@@ -1442,6 +1538,36 @@ def user_management(request):
         role = request.data.get('role', 'EMPLOYEE')
         password = request.data.get('password')
         approval_status = request.data.get('approval_status', 'APPROVED')
+
+        raw_slot_in = (request.data.get('slot_in_time') or '').strip()
+        raw_slot_out = (request.data.get('slot_out_time') or '').strip()
+        raw_grace = request.data.get('grace_minutes')
+
+        slot_in_time = ''
+        slot_out_time = ''
+        if raw_slot_in:
+            slot_in_time = validate_hhmm_str(raw_slot_in)
+            if not slot_in_time:
+                return Response({'error': 'Invalid In-Time Slot format. Expected HH:MM (24-hour).'}, status=400)
+            if raw_slot_out:
+                slot_out_time = validate_hhmm_str(raw_slot_out)
+                if not slot_out_time:
+                    return Response({'error': 'Invalid Out-Time Slot format. Expected HH:MM (24-hour).'}, status=400)
+            else:
+                slot_out_time = calculate_slot_out_from_in(slot_in_time)
+        elif raw_slot_out:
+            slot_out_time = validate_hhmm_str(raw_slot_out)
+            if not slot_out_time:
+                return Response({'error': 'Invalid Out-Time Slot format. Expected HH:MM (24-hour).'}, status=400)
+
+        grace_minutes = DEFAULT_GRACE_MINUTES
+        if raw_grace is not None and str(raw_grace).strip() != '':
+            try:
+                grace_minutes = int(raw_grace)
+                if grace_minutes < 0 or grace_minutes > 180:
+                    return Response({'error': 'Grace period must be between 0 and 180 minutes.'}, status=400)
+            except (ValueError, TypeError):
+                return Response({'error': 'Invalid grace period value.'}, status=400)
         
         if not username:
             return Response({'error': 'Username is required.'}, status=400)
@@ -1479,12 +1605,23 @@ def user_management(request):
             is_active=True,
             is_staff=(assigned_role == 'ADMIN'),
             is_superuser=(assigned_role == 'ADMIN'),
+            slot_in_time=slot_in_time,
+            slot_out_time=slot_out_time,
+            grace_minutes=grace_minutes,
             password=password
         )
         storage.log_audit(
             action="CREATE_USER",
             actor=request.user.username,
-            details={"created_user_id": user.id, "username": username, "employee_id": user.employee_id, "role": user.role}
+            details={
+                "created_user_id": user.id,
+                "username": username,
+                "employee_id": user.employee_id,
+                "role": user.role,
+                "slot_in_time": user.slot_in_time,
+                "slot_out_time": user.slot_out_time,
+                "grace_minutes": user.grace_minutes,
+            }
         )
         return Response({
             'message': 'User created successfully.',
@@ -1496,7 +1633,9 @@ def user_management(request):
                 'name': f"{user.first_name} {user.last_name}".strip() or user.username,
                 'role': user.role,
                 'department': user.department,
-    
+                'slot_in_time': user.slot_in_time or '',
+                'slot_out_time': user.slot_out_time or '',
+                'grace_minutes': user.grace_minutes,
                 'approval_status': user.approval_status
             }
         }, status=201)
@@ -1585,11 +1724,95 @@ def user_detail_manage(request, user_id):
             details={"target_user_id": user.id, "target_email": user.email}
         )
         
+    # Shift configuration update (validates HH:MM, auto-calculates +9h out time if omitted, and audits change)
+    old_shift_snapshot = {
+        'slot_in_time': user.slot_in_time or '',
+        'slot_out_time': user.slot_out_time or '',
+        'grace_minutes': user.grace_minutes if user.grace_minutes is not None else DEFAULT_GRACE_MINUTES,
+    }
+    shift_changed = False
+
+    if 'slot_in_time' in data or 'slot_out_time' in data:
+        new_in_raw = (data.get('slot_in_time') if 'slot_in_time' in data else user.slot_in_time) or ''
+        new_in_raw = new_in_raw.strip()
+        if new_in_raw:
+            norm_in = validate_hhmm_str(new_in_raw)
+            if not norm_in:
+                return Response({'error': 'Invalid In-Time Slot format. Expected HH:MM (24-hour).'}, status=400)
+            if 'slot_out_time' in data and (data.get('slot_out_time') or '').strip():
+                norm_out = validate_hhmm_str(data.get('slot_out_time'))
+                if not norm_out:
+                    return Response({'error': 'Invalid Out-Time Slot format. Expected HH:MM (24-hour).'}, status=400)
+            elif 'slot_in_time' in data and not (data.get('slot_out_time') or '').strip():
+                norm_out = calculate_slot_out_from_in(norm_in)
+            else:
+                norm_out = user.slot_out_time or calculate_slot_out_from_in(norm_in)
+            user.slot_in_time = norm_in
+            user.slot_out_time = norm_out
+        else:
+            # Explicit clear back to system defaults
+            user.slot_in_time = ''
+            if 'slot_out_time' in data and (data.get('slot_out_time') or '').strip():
+                norm_out = validate_hhmm_str(data.get('slot_out_time'))
+                if not norm_out:
+                    return Response({'error': 'Invalid Out-Time Slot format. Expected HH:MM (24-hour).'}, status=400)
+                user.slot_out_time = norm_out
+            else:
+                user.slot_out_time = ''
+        shift_changed = True
+
+    if 'grace_minutes' in data and data.get('grace_minutes') is not None and str(data.get('grace_minutes')).strip() != '':
+        try:
+            new_grace = int(data['grace_minutes'])
+            if new_grace < 0 or new_grace > 180:
+                return Response({'error': 'Grace period must be between 0 and 180 minutes.'}, status=400)
+            if user.grace_minutes != new_grace:
+                user.grace_minutes = new_grace
+                shift_changed = True
+        except (ValueError, TypeError):
+            return Response({'error': 'Invalid grace period value.'}, status=400)
+
     # Keep employee_id permanent and generated if employee role has no id
     if user.role == 'EMPLOYEE' and not user.employee_id:
         user.employee_id = generate_unique_employee_id(user.first_name or user.username)
         
     user.save()
+
+    # If shift changed, update today's TimesheetEntry snapshot ONLY if today's workday hasn't ended yet
+    if shift_changed:
+        from .auto_closure_service import get_current_ist_time
+        now_ist = get_current_ist_time()
+        today_ist_str = now_ist.date().isoformat()
+        today_entry = TimesheetEntry.objects.filter(user_id=user.id, date=today_ist_str).first()
+        if today_entry:
+            today_events = [
+                e for e in storage.get_events_for_user(user.id)
+                if parse_iso_utc(e.get('timestamp')) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == now_ist.date()
+            ]
+            today_m = calculate_day_metrics(today_events, now_ist.astimezone(timezone.utc), user=user, target_date=now_ist.date())
+            if today_m.get('status') != 'Ended':
+                resolved_today = get_employee_shift_for_date(user, now_ist.date(), entry_override={})
+                today_entry.slot_in_time = resolved_today.slot_in_str
+                today_entry.slot_out_time = resolved_today.slot_out_str
+                today_entry.grace_minutes = resolved_today.grace_minutes
+                today_entry.save(update_fields=['slot_in_time', 'slot_out_time', 'grace_minutes'])
+
+        new_shift_snapshot = {
+            'slot_in_time': user.slot_in_time or '',
+            'slot_out_time': user.slot_out_time or '',
+            'grace_minutes': user.grace_minutes if user.grace_minutes is not None else DEFAULT_GRACE_MINUTES,
+        }
+        storage.log_audit(
+            action="ADMIN_SHIFT_UPDATED",
+            actor=request.user.email or request.user.username,
+            details={
+                "target_user_id": user.id,
+                "target_email": user.email,
+                "old_shift": old_shift_snapshot,
+                "new_shift": new_shift_snapshot,
+            }
+        )
+
     cache.clear()
     storage.log_audit(
         action="UPDATE_USER",
@@ -1600,7 +1823,10 @@ def user_detail_manage(request, user_id):
             "email": user.email,
             "role": user.role,
             "approval_status": user.approval_status,
-            "is_active": user.is_active
+            "is_active": user.is_active,
+            "slot_in_time": user.slot_in_time or '',
+            "slot_out_time": user.slot_out_time or '',
+            "grace_minutes": user.grace_minutes,
         }
     )
     return Response({
@@ -1610,7 +1836,10 @@ def user_detail_manage(request, user_id):
             'employee_id': user.employee_id or '',
             'name': f"{user.first_name} {user.last_name}".strip() or user.username,
             'email': user.email,
-            'role': user.role
+            'role': user.role,
+            'slot_in_time': user.slot_in_time or '',
+            'slot_out_time': user.slot_out_time or '',
+            'grace_minutes': user.grace_minutes if user.grace_minutes is not None else DEFAULT_GRACE_MINUTES,
         }
     })
 
@@ -1983,7 +2212,7 @@ def get_filtered_report_data(request):
             if not has_attendance and not has_tasks and not request.GET.get('user_id'):
                 continue
 
-            metrics = calculate_day_metrics(u_events, now_utc if curr == today_ist_date else None)
+            metrics = calculate_day_metrics(u_events, now_utc if curr == today_ist_date else None, user=u, target_date=curr)
 
             # Optional status filter
             if filter_status and filter_status.lower() != metrics['status'].lower():
@@ -2290,10 +2519,6 @@ def get_monthly_timesheet_data(target_user, year, month, filter_project=None, fi
     all_events = storage.get_events_for_user(target_user.id)
     timesheet_entries = storage.get_timesheet_entries_for_month(target_user.id, year, month)
     entries_by_date = {e['date']: e for e in timesheet_entries}
-    
-    settings = storage.get_settings()
-    work_start_h, work_start_m = map(int, settings.get('work_start_time', '10:30').split(':'))
-    work_end_h, work_end_m = map(int, settings.get('work_end_time', '19:30').split(':'))
 
     now_utc = datetime.now(timezone.utc)
     now_ist = now_utc.astimezone(IST_TZ)
@@ -2314,16 +2539,18 @@ def get_monthly_timesheet_data(target_user, year, month, filter_project=None, fi
         date_formatted = day_date.strftime('%d-%b-%Y')
         is_weekend = day_date.weekday() >= 5
 
+        # Timesheet manual entry & shift snapshot
+        saved_entry = entries_by_date.get(date_str, {})
+        day_shift = get_employee_shift_for_date(target_user, day_date, entry_override=saved_entry)
+
         # Filter events for this day
         day_events = [
             e for e in all_events
             if parse_iso_utc(e['timestamp']) and parse_iso_utc(e['timestamp']).astimezone(IST_TZ).date() == day_date
         ]
 
-        metrics = calculate_day_metrics(day_events, now_utc if day_date == today_ist_date else None)
+        metrics = calculate_day_metrics(day_events, now_utc if day_date == today_ist_date else None, user=target_user, target_date=day_date, shift=day_shift)
         
-        # Timesheet manual entry
-        saved_entry = entries_by_date.get(date_str, {})
         project_name = saved_entry.get('project_name', '')
         task_name = saved_entry.get('task_name', '')
         work_description = saved_entry.get('work_description', '')
@@ -2340,8 +2567,7 @@ def get_monthly_timesheet_data(target_user, year, month, filter_project=None, fi
 
         if day_events:
             start_dt = parse_iso_utc(metrics['start_time']).astimezone(IST_TZ)
-            office_start_dt = start_dt.replace(hour=work_start_h, minute=work_start_m, second=0, microsecond=0)
-            if start_dt > office_start_dt + timedelta(minutes=5):
+            if start_dt > day_shift.grace_cutoff_dt:
                 is_late = True
                 late_starts_count += 1
 
@@ -3130,7 +3356,7 @@ def start_task_view(request):
     ]
     today_events.sort(key=lambda x: x['timestamp'])
 
-    metrics = calculate_day_metrics(today_events, now_utc)
+    metrics = calculate_day_metrics(today_events, now_utc, user=request.user, target_date=today_ist_date)
     current_status = metrics['status']
 
     if current_status == 'Ended':
@@ -3142,9 +3368,10 @@ def start_task_view(request):
     # 2. Transition state to WORKING
     # 3. New task timer starts, break timer stops
     if current_status == 'On Break':
-        storage.record_event(request.user.id, 'RESUME_WORK', source='web')
+        storage.record_event(request.user.id, 'RESUME_WORK', source='web', timestamp=now_utc)
     elif current_status == 'Not Started':
-        storage.record_event(request.user.id, 'START_WORK', source='web')
+        storage.ensure_attendance_slot_snapshot(request.user.id, today_ist_date.isoformat())
+        storage.record_event(request.user.id, 'START_WORK', source='web', timestamp=now_utc)
 
     # Attach permanent Employee ID and saved employee name from authenticated profile
     emp_id = getattr(request.user, 'employee_id', '') or f"EMP{request.user.id:03d}"
@@ -4419,7 +4646,7 @@ def analytics_dashboard_view(request):
         for u in target_users:
             u_day_events = events_by_user_and_date.get((u.id, cur_day), [])
             if u_day_events:
-                metrics = calculate_day_metrics(u_day_events, now_utc if cur_day == today_ist else None)
+                metrics = calculate_day_metrics(u_day_events, now_utc if cur_day == today_ist else None, user=u, target_date=cur_day)
                 day_work_sec += metrics['total_work_seconds']
                 day_break_sec += metrics['total_break_seconds']
                 if metrics['total_work_seconds'] > 0:
@@ -4535,9 +4762,10 @@ def analytics_dashboard_view(request):
             u_break = 0
             u_tasks = [t for t in scoped_tasks if int(t.get('user_id', -1)) == u.id]
             for d in daily_trend:
-                u_day_ev = events_by_user_and_date.get((u.id, date.fromisoformat(d['date'])), [])
+                d_obj = date.fromisoformat(d['date'])
+                u_day_ev = events_by_user_and_date.get((u.id, d_obj), [])
                 if u_day_ev:
-                    m = calculate_day_metrics(u_day_ev, now_utc if d['date'] == today_ist.isoformat() else None)
+                    m = calculate_day_metrics(u_day_ev, now_utc if d['date'] == today_ist.isoformat() else None, user=u, target_date=d_obj)
                     u_sec += m['total_work_seconds']
                     u_break += m['total_break_seconds']
 
@@ -7044,9 +7272,19 @@ def build_team_overview_data(request):
     for u in all_employees:
         u_today_ev = events_by_user_and_date.get((u.id, today_ist), [])
         if u_today_ev:
-            m = calculate_day_metrics(u_today_ev, now_utc)
+            m = calculate_day_metrics(u_today_ev, now_utc, user=u, target_date=today_ist)
             if m.get('status') in ['Working', 'On Break']:
                 today_active_working_count += 1
+
+    # Preload TimesheetEntry shift snapshots for target employees across [d_start, d_end]
+    entries_map = {}
+    if target_user_ids:
+        for entry in TimesheetEntry.objects.filter(
+            user_id__in=target_user_ids,
+            date__gte=d_start_str,
+            date__lte=d_end_str,
+        ).values('user_id', 'date', 'slot_in_time', 'slot_out_time', 'grace_minutes'):
+            entries_map[(int(entry['user_id']), entry['date'])] = entry
 
     # 4. Fetch Tasks in Date Range
     filter_uid = list(target_user_ids)[0] if len(target_user_ids) == 1 and employee_filter_param else None
@@ -7078,12 +7316,6 @@ def build_team_overview_data(request):
     employee_activity = []
     work_time_by_employee_list = []
 
-    # Office arrival cutoff: 10:35:00 AM IST
-    office_start_time = dt_time(10, 30, 0)
-    grace_cutoff_time = dt_time(10, 35, 0)
-    half_day_start_time = dt_time(13, 0, 0)  # 1:00 PM IST
-    half_day_end_time = dt_time(19, 30, 0)    # 7:30 PM IST
-
     for u in target_employees:
         u_work_sec = 0
         u_break_sec = 0
@@ -7104,17 +7336,28 @@ def build_team_overview_data(request):
 
         cur_d = d_start
         while cur_d <= d_end:
+            cur_d_str = cur_d.isoformat()
+            day_shift = get_employee_shift_for_date(
+                u, cur_d, entry_override=entries_map.get((u.id, cur_d_str), {})
+            )
             u_day_ev = events_by_user_and_date.get((u.id, cur_d), [])
-            m = calculate_day_metrics(u_day_ev, now_utc if cur_d == today_ist else None)
+            m = calculate_day_metrics(
+                u_day_ev,
+                now_utc if cur_d == today_ist else None,
+                user=u,
+                target_date=cur_d,
+                shift=day_shift,
+            )
             
-            w_sec = m.get('total_work_seconds', 0)
+            attendance_work_sec = m.get('total_work_seconds', 0)
+            w_sec = attendance_work_sec
             b_sec = m.get('total_break_seconds', 0)
             
-            # If project filter applied, scale attendance work to project tasks proportion
+            # If project filter applied, scale displayed work to project tasks proportion
             if project_filter:
-                u_day_tasks = tasks_by_date.get(cur_d.isoformat(), [])
+                u_day_tasks = tasks_by_date.get(cur_d_str, [])
                 u_p_tasks = [t for t in u_day_tasks if int(t.get('user_id', -1)) == u.id and project_filter.lower() in (t.get('project_name') or '').lower()]
-                w_sec = sum(storage.calculate_task_duration(t, now_utc) for t in u_p_tasks)
+                w_sec = sum(storage.calculate_task_duration(t, now_utc, user=u) for t in u_p_tasks)
                 b_sec = 0
 
             u_work_sec += w_sec
@@ -7123,7 +7366,7 @@ def build_team_overview_data(request):
             daily_totals[cur_d]['break_seconds'] += b_sec
 
             # Check if this day had valid attendance activity
-            has_attendance = bool(u_day_ev) or (m.get('status') != 'Not Started') or (w_sec > 0) or bool(m.get('start_time'))
+            has_attendance = bool(u_day_ev) or (m.get('status') != 'Not Started') or (attendance_work_sec > 0) or bool(m.get('start_time'))
             is_weekend = (cur_d.weekday() >= 5)  # Sat or Sun
             is_future = (cur_d > today_ist)
             is_prior_to_joining = (u_joining_date is not None and cur_d < u_joining_date)
@@ -7135,37 +7378,34 @@ def build_team_overview_data(request):
             is_absent = False
 
             if has_attendance:
-                # 1. Late arrival check (> 10:35:00 AM IST)
+                # 1. Late arrival check (> employee shift slot_in_dt + grace_minutes)
                 start_iso = m.get('start_time')
                 if start_iso:
                     start_dt = parse_iso_utc(start_iso).astimezone(IST_TZ)
-                    grace_dt = datetime.combine(cur_d, grace_cutoff_time, tzinfo=IST_TZ)
-                    if start_dt > grace_dt:
+                    if start_dt > day_shift.grace_cutoff_dt:
                         is_late = True
                         u_late_days += 1
 
-                # 2. 8-hour work check (>= 8 hours attendance work excluding breaks)
-                is_eight_hours = (w_sec >= REQUIRED_WORK_SECONDS)
+                # 2. 8-hour dedicated work check (>= 8 hours attendance work strictly excluding breaks)
+                is_eight_hours = (attendance_work_sec >= day_shift.required_work_seconds)
                 is_nine_hours = is_eight_hours
                 if is_eight_hours:
                     u_eight_hour_days += 1
                     u_nine_hour_days += 1
 
                 # 3. Half Day check:
-                # Clock-out between 1:00 PM IST (13:00) and 7:30 PM IST (19:30).
-                # An employee still actively clocked in today (no logout timestamp yet) is not prematurely flagged.
+                # Triggered when workday has ended (END_WORK) and dedicated work < 8 hours (28800s).
+                # Actively clocked-in sessions today without logout yet are not prematurely flagged.
                 end_iso = m.get('end_time')
-                if end_iso:
-                    end_dt = parse_iso_utc(end_iso).astimezone(IST_TZ)
-                    logout_t = end_dt.time()
-                    if half_day_start_time < logout_t < half_day_end_time:
+                if end_iso or m.get('status') == 'Ended':
+                    if attendance_work_sec < day_shift.required_work_seconds:
                         is_half_day = True
                         u_half_days += 1
                 elif cur_d == today_ist and m.get('status') in ['Working', 'On Break']:
                     is_half_day = False
 
                 detailed_days.append({
-                    'date': cur_d.isoformat(),
+                    'date': cur_d_str,
                     'date_display': cur_d.strftime('%d %b %Y'),
                     'day_name': cur_d.strftime('%a'),
                     'status': m.get('status', 'Completed'),
@@ -7182,6 +7422,7 @@ def build_team_overview_data(request):
                     'is_nine_hours': is_nine_hours,
                     'is_half_day': is_half_day,
                     'is_absent': False,
+                    'shift_display': day_shift.shift_display,
                     'break_segments': m.get('break_segments', [])
                 })
             else:

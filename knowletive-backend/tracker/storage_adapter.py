@@ -37,6 +37,18 @@ class TimeEventStorage:
                 source=source,
                 session_id=session_id or ''
             )
+
+            # Snapshot the user's active shift on START_WORK so historical dates remain immutable
+            if event_type == 'START_WORK':
+                try:
+                    ts_cleaned = ts_str.replace("Z", "+00:00")
+                    ev_dt = datetime.fromisoformat(ts_cleaned)
+                    if ev_dt.tzinfo is None:
+                        ev_dt = ev_dt.replace(tzinfo=timezone.utc)
+                    ev_ist_date = ev_dt.astimezone(IST_TZ).date().isoformat()
+                    self.ensure_attendance_slot_snapshot(user_id, ev_ist_date)
+                except Exception:
+                    pass
             
             self.log_audit(
                 action=f"TIME_EVENT_{event_type}",
@@ -97,16 +109,13 @@ class TimeEventStorage:
 
     def get_settings(self):
         with self._lock:
+            from .constants import DEFAULT_SLOT_IN_TIME_STR, DEFAULT_SLOT_OUT_TIME_STR
             settings = SystemSettings.objects.first()
             if not settings:
                 settings = SystemSettings.objects.create(
-                    work_start_time='10:30',
-                    work_end_time='19:30'
+                    work_start_time=DEFAULT_SLOT_IN_TIME_STR,
+                    work_end_time=DEFAULT_SLOT_OUT_TIME_STR
                 )
-            elif settings.work_end_time == '19:00' or settings.work_start_time == '10:00':
-                settings.work_start_time = '10:30'
-                settings.work_end_time = '19:30'
-                settings.save(update_fields=['work_start_time', 'work_end_time'])
             return {
                 'company_name': settings.company_name,
                 'workspace_name': settings.workspace_name,
@@ -131,21 +140,23 @@ class TimeEventStorage:
 
     def save_timesheet_entry(self, user_id, work_date, project_name, task_name, work_description, updated_by):
         with self._lock:
+            from .shift_utils import get_employee_shift_for_date
             user_id = int(user_id)
             entry_id = str(uuid.uuid4())
             now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             
             u = User.objects.filter(id=user_id).first()
-            in_slot = getattr(u, 'slot_in_time', '') or '' if u else ''
-            out_slot = getattr(u, 'slot_out_time', '') or '' if u else ''
-            grace = getattr(u, 'grace_minutes', 15) if (u and getattr(u, 'grace_minutes', None) is not None) else 15
+            resolved_shift = get_employee_shift_for_date(u, work_date)
+            in_slot = resolved_shift.slot_in_str
+            out_slot = resolved_shift.slot_out_str
+            grace = resolved_shift.grace_minutes
 
             entry = TimesheetEntry.objects.filter(user_id=user_id, date=work_date).first()
             if entry:
                 entry.project_name = project_name
                 entry.task_name = task_name
                 entry.work_description = work_description
-                if not entry.slot_in_time and in_slot:
+                if not entry.slot_in_time and not entry.slot_out_time:
                     entry.slot_in_time = in_slot
                     entry.slot_out_time = out_slot
                     entry.grace_minutes = grace
@@ -178,30 +189,30 @@ class TimeEventStorage:
 
     def ensure_attendance_slot_snapshot(self, user_id, work_date):
         with self._lock:
+            from .shift_utils import get_employee_shift_for_date
             user_id = int(user_id)
             u = User.objects.filter(id=user_id).first()
             if not u:
                 return None
-            in_slot = getattr(u, 'slot_in_time', '') or ''
-            out_slot = getattr(u, 'slot_out_time', '') or ''
-            grace = getattr(u, 'grace_minutes', 15) if getattr(u, 'grace_minutes', None) is not None else 15
 
             entry = TimesheetEntry.objects.filter(user_id=user_id, date=work_date).first()
             if entry:
-                if not entry.slot_in_time and (in_slot or out_slot):
-                    entry.slot_in_time = in_slot
-                    entry.slot_out_time = out_slot
-                    entry.grace_minutes = grace
+                if not entry.slot_in_time and not entry.slot_out_time:
+                    resolved_shift = get_employee_shift_for_date(u, work_date, entry_override=entry)
+                    entry.slot_in_time = resolved_shift.slot_in_str
+                    entry.slot_out_time = resolved_shift.slot_out_str
+                    entry.grace_minutes = resolved_shift.grace_minutes
                     entry.save(update_fields=['slot_in_time', 'slot_out_time', 'grace_minutes'])
                 return entry
             else:
+                resolved_shift = get_employee_shift_for_date(u, work_date)
                 entry = TimesheetEntry.objects.create(
                     entry_id=str(uuid.uuid4()),
                     user_id=user_id,
                     date=work_date,
-                    slot_in_time=in_slot,
-                    slot_out_time=out_slot,
-                    grace_minutes=grace
+                    slot_in_time=resolved_shift.slot_in_str,
+                    slot_out_time=resolved_shift.slot_out_str,
+                    grace_minutes=resolved_shift.grace_minutes
                 )
                 return entry
 
@@ -210,24 +221,27 @@ class TimeEventStorage:
             prefix = f"{year:04d}-{month:02d}-"
             return list(TimesheetEntry.objects.filter(user_id=int(user_id), date__startswith=prefix).values())
 
-    def calculate_task_duration(self, task, now_utc=None):
+    def calculate_task_duration(self, task, now_utc=None, user=None):
         if not task: return 0
         if now_utc is None: now_utc = datetime.now(timezone.utc)
         t_dict = task if isinstance(task, dict) else task.__dict__
         base_sec = int(t_dict.get('duration_seconds') or 0)
         if t_dict.get('status') == 'IN_PROGRESS' and t_dict.get('current_segment_start'):
             try:
+                from .shift_utils import get_employee_shift_for_date
                 cleaned = str(t_dict['current_segment_start']).replace("Z", "+00:00")
                 seg_start = datetime.fromisoformat(cleaned)
                 if seg_start.tzinfo is None:
                     seg_start = seg_start.replace(tzinfo=timezone.utc)
                 now_ist_date = now_utc.astimezone(IST_TZ).date()
                 seg_ist_date = seg_start.astimezone(IST_TZ).date()
-                # Only live segment started today in IST accumulates active time
-                if seg_ist_date == now_ist_date:
-                    # Enforce workday cutoff clamp at 7:30 PM IST (19:30:00 IST)
-                    from datetime import time
-                    cutoff_utc = datetime.combine(seg_ist_date, time(19, 30, 0), tzinfo=IST_TZ).astimezone(timezone.utc)
+                task_user = user
+                if task_user is None and t_dict.get('user_id'):
+                    task_user = User.objects.filter(id=int(t_dict['user_id'])).first()
+                shift = get_employee_shift_for_date(task_user, seg_ist_date)
+                cutoff_utc = shift.slot_out_dt.astimezone(timezone.utc)
+                # Accumulate if started today in IST, or overnight shift still within shift cutoff
+                if seg_ist_date == now_ist_date or (shift.is_overnight and now_utc < cutoff_utc):
                     effective_now = min(now_utc, cutoff_utc)
                     if effective_now > seg_start:
                         base_sec += max(0, int((effective_now - seg_start).total_seconds()))

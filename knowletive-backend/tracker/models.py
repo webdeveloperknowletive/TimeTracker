@@ -55,7 +55,7 @@ class User(AbstractUser):
     approval_status = models.CharField(max_length=20, choices=APPROVAL_CHOICES, default='APPROVED')
     slot_in_time = models.CharField(max_length=10, blank=True, default='')
     slot_out_time = models.CharField(max_length=10, blank=True, default='')
-    grace_minutes = models.IntegerField(null=True, blank=True, default=15)
+    grace_minutes = models.IntegerField(null=True, blank=True, default=5)
 
     def __str__(self):
         full_name = f"{self.first_name} {self.last_name}".strip()
@@ -297,8 +297,8 @@ class AuditLog(models.Model):
 class SystemSettings(models.Model):
     company_name = models.CharField(max_length=200, default='Knowletive')
     workspace_name = models.CharField(max_length=200, default='Knowletive')
-    work_start_time = models.CharField(max_length=10, default='10:30')
-    work_end_time = models.CharField(max_length=10, default='19:30')
+    work_start_time = models.CharField(max_length=10, default='10:00')
+    work_end_time = models.CharField(max_length=10, default='19:00')
     timezone = models.CharField(max_length=50, default='Asia/Kolkata')
 
 

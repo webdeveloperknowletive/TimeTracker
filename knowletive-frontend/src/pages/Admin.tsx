@@ -20,14 +20,27 @@ import AdminTeamOverview from '../components/AdminTeamOverview';
 import { formatHumanReadableDuration, formatShiftSlot } from '../utils/formatters';
 
 const SHIFT_PRESETS = [
-  { id: '09:30-18:30', label: '09:30 AM – 06:30 PM (9 hrs • General Shift)', inTime: '09:30', outTime: '18:30' },
-  { id: '10:00-19:00', label: '10:00 AM – 07:00 PM (9 hrs • Mid Morning)', inTime: '10:00', outTime: '19:00' },
-  { id: '10:30-19:30', label: '10:30 AM – 07:30 PM (9 hrs • Office Standard)', inTime: '10:30', outTime: '19:30' },
+  { id: '10:00-19:00', label: '10:00 AM – 07:00 PM (9 hrs • Office Default)', inTime: '10:00', outTime: '19:00' },
+  { id: '08:00-17:00', label: '08:00 AM – 05:00 PM (9 hrs • Morning Shift)', inTime: '08:00', outTime: '17:00' },
   { id: '09:00-18:00', label: '09:00 AM – 06:00 PM (9 hrs • Early Shift)', inTime: '09:00', outTime: '18:00' },
+  { id: '09:30-18:30', label: '09:30 AM – 06:30 PM (9 hrs • General Shift)', inTime: '09:30', outTime: '18:30' },
+  { id: '10:30-19:30', label: '10:30 AM – 07:30 PM (9 hrs • Mid Morning)', inTime: '10:30', outTime: '19:30' },
   { id: '13:00-22:00', label: '01:00 PM – 10:00 PM (9 hrs • Evening Shift)', inTime: '13:00', outTime: '22:00' },
   { id: '21:00-06:00', label: '09:00 PM – 06:00 AM (9 hrs • Night / Next Day)', inTime: '21:00', outTime: '06:00' },
   { id: 'CUSTOM', label: 'Custom Time Slot...', inTime: '', outTime: '' },
 ];
+
+function addHoursToHHMM(timeStr: string, hoursToAdd = 9): string {
+  const parts = (timeStr || '').split(':');
+  if (parts.length < 2) return '';
+  const h = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  if (isNaN(h) || isNaN(m)) return '';
+  const totalMinutes = ((h * 60 + m) + hoursToAdd * 60) % (24 * 60);
+  const outH = Math.floor(totalMinutes / 60).toString().padStart(2, '0');
+  const outM = (totalMinutes % 60).toString().padStart(2, '0');
+  return `${outH}:${outM}`;
+}
 
 function getTodayIsoDate(): string {
   const d = new Date();
@@ -131,11 +144,11 @@ export default function Admin() {
     designation: '',
     role: 'EMPLOYEE',
     password: '',
-    slot_in_time: '09:30',
-    slot_out_time: '18:30',
-    grace_minutes: 15
+    slot_in_time: '10:00',
+    slot_out_time: '19:00',
+    grace_minutes: 5
   });
-  const [shiftPreset, setShiftPreset] = useState<string>('09:30-18:30');
+  const [shiftPreset, setShiftPreset] = useState<string>('10:00-19:00');
   const [designationChoice, setDesignationChoice] = useState<string>('Software Developer');
   const [customDesignation, setCustomDesignation] = useState<string>('');
 
@@ -150,11 +163,11 @@ export default function Admin() {
       designation: 'Software Developer',
       role: 'EMPLOYEE',
       password: '',
-      slot_in_time: '09:30',
-      slot_out_time: '18:30',
-      grace_minutes: 15
+      slot_in_time: '10:00',
+      slot_out_time: '19:00',
+      grace_minutes: 5
     });
-    setShiftPreset('09:30-18:30');
+    setShiftPreset('10:00-19:00');
     setDesignationChoice('Software Developer');
     setCustomDesignation('');
     setShowUserPassword(false);
@@ -177,9 +190,9 @@ export default function Admin() {
     setDesignationChoice(choice);
     setCustomDesignation(custom);
 
-    const inTime = u.slot_in_time || '09:30';
-    const outTime = u.slot_out_time || '18:30';
-    const grace = u.grace_minutes != null ? u.grace_minutes : 15;
+    const inTime = u.slot_in_time || '10:00';
+    const outTime = u.slot_out_time || '19:00';
+    const grace = u.grace_minutes != null ? u.grace_minutes : 5;
     const matchedPreset = SHIFT_PRESETS.find(p => p.id !== 'CUSTOM' && p.inTime === inTime && p.outTime === outTime);
     setShiftPreset(matchedPreset ? matchedPreset.id : 'CUSTOM');
 
@@ -554,11 +567,11 @@ export default function Admin() {
         designation: '',
         role: 'EMPLOYEE',
         password: '',
-        slot_in_time: '09:30',
-        slot_out_time: '18:30',
-        grace_minutes: 15
+        slot_in_time: '10:00',
+        slot_out_time: '19:00',
+        grace_minutes: 5
       });
-      setShiftPreset('09:30-18:30');
+      setShiftPreset('10:00-19:00');
       setDesignationChoice('Software Developer');
       setCustomDesignation('');
       loadAllAdminData();
@@ -1416,7 +1429,7 @@ export default function Admin() {
               <div>
                 <h3 className="text-lg font-bold text-slate-900 tracking-tight">Monthly Attendance Summary</h3>
                 <p className="text-xs text-slate-500 font-medium mt-0.5">
-                  Review employee late arrivals (after 10:35 AM IST) and completed 9-hour work days
+                  Review employee late arrivals (after assigned shift grace) and completed 8-hour work days
                 </p>
               </div>
 
@@ -1631,7 +1644,7 @@ export default function Admin() {
               <div className="flex items-center gap-2">
                 <AlertCircle size={14} className="text-indigo-500 flex-shrink-0" />
                 <span>
-                  Office starts at <strong>10:30 AM IST</strong> with a 5-minute grace period through <strong>10:35:00 AM IST</strong>. First clock-in after 10:35 AM IST counts as late.
+                  Late threshold uses each employee's assigned <strong>Shift In-Time + Grace Period</strong> (default 10:00 AM IST + 5m grace = 10:05 AM IST).
                 </span>
               </div>
               <div className="text-slate-400">
@@ -2976,8 +2989,15 @@ export default function Admin() {
                         required
                         value={userFormData.slot_in_time}
                         onChange={(e) => {
-                          setUserFormData(prev => ({ ...prev, slot_in_time: e.target.value }));
-                          setShiftPreset('CUSTOM');
+                          const newIn = e.target.value;
+                          const autoOut = addHoursToHHMM(newIn, 9);
+                          setUserFormData(prev => ({
+                            ...prev,
+                            slot_in_time: newIn,
+                            slot_out_time: autoOut || prev.slot_out_time,
+                          }));
+                          const matched = SHIFT_PRESETS.find(p => p.id !== 'CUSTOM' && p.inTime === newIn && p.outTime === (autoOut || userFormData.slot_out_time));
+                          setShiftPreset(matched ? matched.id : 'CUSTOM');
                         }}
                         className="clay-input w-full text-xs font-mono font-medium py-1.5"
                       />
@@ -3148,7 +3168,7 @@ export default function Admin() {
                 <p className="text-2xl font-black text-amber-900 mt-1">
                   {selectedEmployeeMonthlyDetails.late_arrivals_count} <span className="text-xs font-medium text-amber-700">days</span>
                 </p>
-                <p className="text-[10px] text-amber-700/80 mt-0.5 font-medium">First clock-in &gt; 10:35 AM IST</p>
+                <p className="text-[10px] text-amber-700/80 mt-0.5 font-medium">First clock-in past shift grace</p>
               </div>
 
               <div 

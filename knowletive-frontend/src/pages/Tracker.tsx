@@ -42,7 +42,14 @@ export default function Tracker() {
   const [currentSegmentStart, setCurrentSegmentStart] = useState<string | null>(null);
   const [startTime, setStartTime] = useState<string | null>(null);
   const [endTime, setEndTime] = useState<string | null>(null);
-  const [officeSettings, setOfficeSettings] = useState<any>({ work_start_time: '10:30', work_end_time: '19:30' });
+  const [officeSettings, setOfficeSettings] = useState<any>({ work_start_time: '10:00', work_end_time: '19:00' });
+  const [shiftStartIst, setShiftStartIst] = useState<string | null>(null);
+  const [shiftEndIst, setShiftEndIst] = useState<string | null>(null);
+  const [shiftDisplay, setShiftDisplay] = useState<string>('10:00 AM – 07:00 PM');
+  const [graceMinutes, setGraceMinutes] = useState<number>(5);
+  const [graceCutoffIst, setGraceCutoffIst] = useState<string | null>(null);
+  const [requiredWorkSeconds, setRequiredWorkSeconds] = useState<number>(8 * 3600);
+  const [breakAllowanceSeconds, setBreakAllowanceSeconds] = useState<number>(3600);
   
   // Real-time mutually exclusive timers (calculated from timestamps)
   const [elapsedWork, setElapsedWork] = useState<number>(0);
@@ -125,6 +132,8 @@ export default function Tracker() {
       has_record: boolean;
       is_today: boolean;
       attendance_result: string;
+      grace_cutoff_display?: string;
+      shift_display?: string;
     }>;
   } | null>(null);
   const [loadingMonthlyAttendance, setLoadingMonthlyAttendance] = useState<boolean>(false);
@@ -272,6 +281,13 @@ export default function Tracker() {
         setActiveTask(null);
       }
       if (data.settings) setOfficeSettings(data.settings);
+      if (data.shift_start_ist) setShiftStartIst(data.shift_start_ist);
+      if (data.shift_end_ist) setShiftEndIst(data.shift_end_ist);
+      if (data.shift_display) setShiftDisplay(data.shift_display);
+      if (typeof data.grace_minutes === 'number') setGraceMinutes(data.grace_minutes);
+      if (data.grace_cutoff_ist) setGraceCutoffIst(data.grace_cutoff_ist);
+      if (typeof data.required_work_seconds === 'number') setRequiredWorkSeconds(data.required_work_seconds);
+      if (typeof data.break_allowance_seconds === 'number') setBreakAllowanceSeconds(data.break_allowance_seconds);
       try {
         const meRes = await api.get('/auth/me/');
         if (meRes.data?.user) {
@@ -366,22 +382,28 @@ export default function Tracker() {
 
   // Single Unified Central Tracker Timer (MUTUALLY EXCLUSIVE)
   // At any moment, ONLY ONE timer runs: Work/Task timer OR Break timer. NEVER BOTH.
-  // Enforces 7:30 PM IST workday cutoff: timer stops at cutoff and reconciles with server.
+  // Enforces the employee's dynamic shift cutoff (`shift_end_ist`): timer stops at cutoff and reconciles with server.
   useEffect(() => {
     let reconciledForCutoff = false;
 
     const tick = () => {
       const nowMs = Date.now() - serverSkewMsRef.current;
 
-      // Calculate today's 7:30 PM IST cutoff in UTC ms (IST is UTC + 5:30 = +19800000ms)
-      const nowIstDate = new Date(nowMs + 19800000);
-      const y = nowIstDate.getUTCFullYear();
-      const m = nowIstDate.getUTCMonth();
-      const d = nowIstDate.getUTCDate();
-      // 19:30:00 IST is 14:00:00 UTC
-      const cutoffUtcMs = Date.UTC(y, m, d, 14, 0, 0);
+      // Resolve the active shift cutoff in UTC ms from backend `shift_end_ist`,
+      // falling back to today's default 7:00 PM IST (13:30:00 UTC) until initial status loads.
+      let cutoffUtcMs: number;
+      const parsedShiftEndMs = shiftEndIst ? new Date(shiftEndIst).getTime() : NaN;
+      if (!isNaN(parsedShiftEndMs)) {
+        cutoffUtcMs = parsedShiftEndMs;
+      } else {
+        const nowIstDate = new Date(nowMs + 19800000);
+        const y = nowIstDate.getUTCFullYear();
+        const m = nowIstDate.getUTCMonth();
+        const d = nowIstDate.getUTCDate();
+        cutoffUtcMs = Date.UTC(y, m, d, 13, 30, 0);
+      }
 
-      // Clamp live time to cutoff at 7:30 PM IST so timers stop immediately
+      // Clamp live time to employee's shift cutoff so timers stop immediately
       const effectiveNowMs = Math.min(nowMs, cutoffUtcMs);
       const isPastCutoff = nowMs >= cutoffUtcMs;
 
@@ -470,7 +492,7 @@ export default function Tracker() {
     tick();
     const interval = setInterval(tick, 1000);
     return () => clearInterval(interval);
-  }, [status, currentSegmentStart, serverTotalWorkBase, serverTotalBreakBase, serverTotalWork, serverTotalBreak, activeTask, startTime, endTime]);
+  }, [status, currentSegmentStart, serverTotalWorkBase, serverTotalBreakBase, serverTotalWork, serverTotalBreak, activeTask, startTime, endTime, shiftEndIst]);
 
   const handleAction = async (action: string) => {
     if (action === 'END_WORK' && !showEndModal) {
@@ -759,12 +781,24 @@ export default function Tracker() {
     }
   };
 
-  const OFFICE_REQUIRED_SECONDS = 8 * 3600; // 8 hours (480 minutes) of valid working time
+  const OFFICE_REQUIRED_SECONDS = requiredWorkSeconds || 8 * 3600; // 8 hours (480 minutes) of dedicated work time
   const progressPercentage = Math.min(100, (elapsedWork / OFFICE_REQUIRED_SECONDS) * 100);
   const remainingSeconds = Math.max(0, OFFICE_REQUIRED_SECONDS - elapsedWork);
   const extraSeconds = Math.max(0, elapsedWork - OFFICE_REQUIRED_SECONDS);
   const is9HoursCompleted = elapsedWork >= OFFICE_REQUIRED_SECONDS;
   const is8HoursCompleted = is9HoursCompleted;
+
+  const shiftEndDisplay = useMemo(() => {
+    if (shiftEndIst) return formatReadableTime(shiftEndIst);
+    if (officeSettings?.work_end_time) return officeSettings.work_end_time;
+    return '07:00 PM';
+  }, [shiftEndIst, officeSettings]);
+
+  const graceCutoffDisplay = useMemo(() => {
+    if (graceCutoffIst) return formatReadableTime(graceCutoffIst);
+    if (shiftStartIst) return formatReadableTime(shiftStartIst);
+    return '10:05 AM';
+  }, [graceCutoffIst, shiftStartIst]);
 
   const isStartReminderActive = !reminderDismissed && status === 'Not Started';
   const isEndReminderActive = !reminderDismissed && (status === 'Working' || status === 'On Break');
@@ -932,7 +966,7 @@ export default function Tracker() {
             <div className="p-3 bg-amber-50/90 border border-amber-200/90 rounded-2xl flex items-center justify-between gap-3 text-amber-900 text-xs shadow-xs">
               <div className="flex items-center gap-2.5">
                 <Info size={15} className="text-amber-600 shrink-0" />
-                <span>Standard office hours are <strong>{officeSettings.work_start_time || '10:30'} AM – {officeSettings.work_end_time || '19:30'} IST</strong> (Arrival grace period through 10:35 AM). Workday closes automatically at 7:30 PM IST.</span>
+                <span>Your assigned shift is <strong>{shiftDisplay} IST</strong> (Arrival grace period {graceMinutes}m through <strong>{graceCutoffDisplay} IST</strong>). Workday closes automatically at <strong>{shiftEndDisplay} IST</strong>.</span>
               </div>
               <button 
                 onClick={() => setReminderDismissed(true)} 
@@ -947,7 +981,7 @@ export default function Tracker() {
             <div className="p-3 bg-sky-50/90 border border-sky-200/90 rounded-2xl flex items-center justify-between gap-3 text-sky-900 text-xs shadow-xs">
               <div className="flex items-center gap-2.5">
                 <Info size={15} className="text-sky-600 shrink-0" />
-                <span>Workday closes automatically at <strong>7:30 PM IST</strong>. Any active attendance, tasks, and breaks will close at 7:30 PM.</span>
+                <span>Workday closes automatically at <strong>{shiftEndDisplay} IST</strong>. Any active attendance, tasks, and breaks will close at your shift cutoff ({shiftDisplay} IST).</span>
               </div>
               <button 
                 onClick={() => setReminderDismissed(true)} 
@@ -1043,7 +1077,7 @@ export default function Tracker() {
                   {formatDigitalDuration(elapsedTotalDay)}
                 </div>
                 
-                {/* 8 Hour Completion Progress with Clay Inset Well */}
+                {/* Dedicated 8-Hour Work Progress vs Separate Break Timer */}
                 {status !== 'Not Started' && (
                   <div className="mt-3 sm:mt-4 flex flex-col items-center">
                     <div className="w-full max-w-sm clay-inset-well h-2.5 mb-1.5 p-0.5 overflow-hidden flex items-center">
@@ -1055,15 +1089,18 @@ export default function Tracker() {
                     
                     {is8HoursCompleted ? (
                       <p className="text-xs text-emerald-700 font-bold flex items-center gap-1.5">
-                        <CheckCircle2 size={14} /> 8 Hours Completed (Extra: {formatDigitalDuration(extraSeconds)})
+                        <CheckCircle2 size={14} /> Dedicated 8h Work Completed (Extra: {formatDigitalDuration(extraSeconds)})
                       </p>
                     ) : (
-                      <p className="text-[11px] text-slate-500 font-medium flex items-center gap-1.5">
-                        <span>{progressPercentage.toFixed(1)}% of 8h completed</span>
+                      <p className="text-[11px] text-slate-500 font-medium flex items-center gap-1.5 flex-wrap justify-center">
+                        <span>{progressPercentage.toFixed(1)}% of 08:00:00 work completed</span>
                         <span className="text-slate-300">•</span>
-                        <span className="text-indigo-700 font-semibold">Remaining: {formatDigitalDuration(remainingSeconds)}</span>
+                        <span className="text-indigo-700 font-semibold">Remaining Work: {formatDigitalDuration(remainingSeconds)}</span>
                       </p>
                     )}
+                    <p className="text-[10px] text-slate-400 font-medium mt-0.5">
+                      Dedicated Work ({formatDigitalDuration(elapsedWork)} / 08:00:00) excludes breaks ({formatDigitalDuration(elapsedBreak)} / {formatDigitalDuration(breakAllowanceSeconds)} allotted)
+                    </p>
                   </div>
                 )}
               </div>
@@ -1098,6 +1135,9 @@ export default function Tracker() {
                   </div>
                   <p className={`text-xs sm:text-sm font-bold font-mono ${status === 'On Break' ? 'text-amber-700' : 'text-slate-700'}`}>
                     {formatDigitalDuration(elapsedBreak)}
+                  </p>
+                  <p className="text-[9px] text-slate-400 font-medium mt-0.5">
+                    of 01:00:00 break
                   </p>
                 </div>
 
@@ -1403,7 +1443,7 @@ export default function Tracker() {
               <p className="text-[11px] text-slate-500 mt-2 font-medium flex items-start gap-1.5">
                 <Info size={13} className="text-indigo-500 shrink-0 mt-0.5" />
                 <span>
-                  Office start time is 10:30 AM with a 5-minute grace period (10:35:00 AM IST cutoff). Breaks and non-working periods are excluded from the 8-hour counted work total.
+                  Assigned shift: {shiftDisplay} IST ({graceMinutes}m grace through {graceCutoffDisplay} IST). Breaks and non-working periods are strictly excluded from the 8-hour dedicated work total.
                 </span>
               </p>
             </div>
@@ -1639,7 +1679,7 @@ export default function Tracker() {
                                 : 'bg-emerald-100 text-emerald-800'
                             }`}
                           >
-                            {d.is_late ? 'Late (>10:35 AM)' : 'On Time'}
+                            {d.is_late ? `Late (>${d.grace_cutoff_display || graceCutoffDisplay})` : 'On Time'}
                           </span>
                         )}
                       </div>

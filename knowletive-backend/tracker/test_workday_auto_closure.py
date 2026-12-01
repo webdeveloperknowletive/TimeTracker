@@ -34,7 +34,10 @@ class WorkdayAutoClosureTests(TestCase):
             last_name="Closure",
             role="EMPLOYEE",
             designation="Developer",
-            department="Engineering"
+            department="Engineering",
+            slot_in_time="10:30",
+            slot_out_time="19:30",
+            grace_minutes=5,
         )
         self.token = Token.objects.create(user=self.user)
         self.client = Client()
@@ -263,7 +266,7 @@ class WorkdayAutoClosureTests(TestCase):
         set_mock_ist_time(t_cutoff)
 
         # Check User 1 monthly summary (9h >= 8h -> completed)
-        res1 = self.client.get('/api/attendance/monthly-summary/')
+        res1 = self.client.get('/api/attendance/monthly-summary/?year=2026&month=11')
         d1 = res1.json()
         today_row1 = next(d for d in d1['days'] if d['date'] == '2026-11-07')
         self.assertTrue(today_row1['completed_9_hours'])
@@ -281,7 +284,7 @@ class WorkdayAutoClosureTests(TestCase):
         admin_client = Client()
         admin_client.defaults['HTTP_AUTHORIZATION'] = f'Token {admin_token.key}'
 
-        res2 = admin_client.get(f'/api/attendance/monthly-summary/?user_id={user2.id}')
+        res2 = admin_client.get(f'/api/attendance/monthly-summary/?year=2026&month=11&user_id={user2.id}')
         d2 = res2.json()
         today_row2 = next(d for d in d2['days'] if d['date'] == '2026-11-07')
         self.assertFalse(today_row2['completed_9_hours']) # 7.5h work < 8h work
