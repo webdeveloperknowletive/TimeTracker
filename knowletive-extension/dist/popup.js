@@ -145,6 +145,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     let currentStatusVal = 'Not Started';
     let sessionStartTime = null;
     let serverSkewMs = 0;
+    let shiftEndIso = null;
     function stopAllTimers() {
         if (empTimerInterval) {
             clearInterval(empTimerInterval);
@@ -303,6 +304,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     serverSkewMs = Date.now() - sTime;
                 }
             }
+            if (data.shift_end_ist) {
+                shiftEndIso = data.shift_end_ist;
+            }
             renderTimerAndUI();
             if (syncStatus)
                 syncStatus.textContent = `Last synced: ${new Date().toLocaleTimeString()}`;
@@ -329,12 +333,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         let displayWork = currentWorkBase;
         let displayBreak = currentBreakBase;
         const nowMs = Date.now() - serverSkewMs;
-        // Calculate today's 7:30 PM IST cutoff in UTC ms (IST is UTC + 5:30 = +19800000ms)
-        const nowIstDate = new Date(nowMs + 19800000);
-        const y = nowIstDate.getUTCFullYear();
-        const m = nowIstDate.getUTCMonth();
-        const d = nowIstDate.getUTCDate();
-        const cutoffUtcMs = Date.UTC(y, m, d, 14, 0, 0); // 19:30:00 IST = 14:00:00 UTC
+        const parsedShiftEndMs = shiftEndIso ? new Date(shiftEndIso).getTime() : NaN;
+        let cutoffUtcMs;
+        if (!isNaN(parsedShiftEndMs)) {
+            cutoffUtcMs = parsedShiftEndMs;
+        }
+        else {
+            // Fallback: default 7:00 PM IST = 13:30:00 UTC
+            const nowIstDate = new Date(nowMs + 19800000);
+            const y = nowIstDate.getUTCFullYear();
+            const m = nowIstDate.getUTCMonth();
+            const d = nowIstDate.getUTCDate();
+            cutoffUtcMs = Date.UTC(y, m, d, 13, 30, 0);
+        }
         const effectiveNowMs = Math.min(nowMs, cutoffUtcMs);
         if (nowMs >= cutoffUtcMs && (currentStatusVal === 'Working' || currentStatusVal === 'On Break')) {
             fetchStatus();

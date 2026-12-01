@@ -55,6 +55,7 @@ export default function Tracker() {
   const [elapsedWork, setElapsedWork] = useState<number>(0);
   const [elapsedBreak, setElapsedBreak] = useState<number>(0);
   const [elapsedTotalDay, setElapsedTotalDay] = useState<number>(0);
+  const [shiftCountdownSeconds, setShiftCountdownSeconds] = useState<number>(0);
   const [loadingAction, setLoadingAction] = useState<boolean>(false);
   const [showEndModal, setShowEndModal] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -406,6 +407,7 @@ export default function Tracker() {
       // Clamp live time to employee's shift cutoff so timers stop immediately
       const effectiveNowMs = Math.min(nowMs, cutoffUtcMs);
       const isPastCutoff = nowMs >= cutoffUtcMs;
+      setShiftCountdownSeconds(Math.max(0, Math.floor((cutoffUtcMs - nowMs) / 1000)));
 
       // Reconcile with server once cutoff is reached
       if (isPastCutoff && (status === 'Working' || status === 'On Break') && !reconciledForCutoff) {
@@ -1062,10 +1064,34 @@ export default function Tracker() {
                   </div>
                 </div>
 
-                <div className="clay-pill clay-pill-neutral self-start sm:self-auto text-[10px] sm:text-xs py-0.5 px-2">
-                  <ShieldCheck size={13} className="text-emerald-600" />
-                  <span>Server-Verified Time (IST)</span>
+                <div className="flex flex-col items-end gap-1 self-start sm:self-auto">
+                  <div className="clay-pill clay-pill-neutral text-[10px] sm:text-xs py-0.5 px-2">
+                    <ShieldCheck size={13} className="text-emerald-600" />
+                    <span>Server-Verified Time (IST)</span>
+                  </div>
+                  <div className="clay-pill clay-pill-indigo text-[10px] py-0.5 px-2 font-mono font-semibold">
+                    <Clock size={11} className="text-indigo-600" />
+                    <span>Shift: {shiftDisplay} IST</span>
+                  </div>
                 </div>
+              </div>
+
+              {/* Shift Schedule & Countdown Strip */}
+              <div className="mt-2.5 px-3 py-1.5 rounded-xl bg-slate-50/90 border border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                <span className="font-medium">
+                  Required Work: <strong className="font-mono text-slate-800">08:00:00</strong> <span className="text-slate-400">({graceMinutes}m grace)</span>
+                </span>
+                <span className="font-medium">
+                  {status === 'Ended' ? (
+                    <span className="text-emerald-700 font-semibold">Workday Closed</span>
+                  ) : shiftCountdownSeconds > 0 ? (
+                    <>
+                      Shift Ends In: <strong className="font-mono text-indigo-700">{formatDigitalDuration(shiftCountdownSeconds)}</strong>
+                    </>
+                  ) : (
+                    <span className="text-amber-700 font-semibold">Shift Cutoff Reached ({shiftEndDisplay})</span>
+                  )}
+                </span>
               </div>
 
               {/* Central Digital Stopwatch */}

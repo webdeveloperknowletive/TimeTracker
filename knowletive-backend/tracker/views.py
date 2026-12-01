@@ -118,12 +118,14 @@ def calculate_day_metrics(events_for_day, now_utc=None, user=None, target_date=N
     for ev in events_sorted:
         ev_dt = parse_iso_utc(ev['timestamp'])
         ev_type = ev['event_type']
-        
-        if current_state == 'Working':
-            if state_start_dt and ev_dt:
-                total_work_seconds += max(0, (ev_dt - state_start_dt).total_seconds())
-        elif current_state == 'On Break':
-            if state_start_dt and ev_dt:
+        if not ev_dt:
+            continue
+
+        # Safely ignore invalid/duplicate transitions without inventing missing intervals
+        if ev_type == 'START_WORK':
+            if current_state == 'Working':
+                continue
+            if current_state == 'On Break' and state_start_dt:
                 dur = max(0, (ev_dt - state_start_dt).total_seconds())
                 total_break_seconds += dur
                 break_segments.append({
@@ -131,14 +133,41 @@ def calculate_day_metrics(events_for_day, now_utc=None, user=None, target_date=N
                     'end_time': ev_dt,
                     'duration_seconds': int(dur)
                 })
-                
-        if ev_type in ['START_WORK', 'RESUME_WORK']:
+            current_state = 'Working'
+            state_start_dt = ev_dt
+        elif ev_type == 'RESUME_WORK':
+            if current_state != 'On Break':
+                continue
+            if state_start_dt:
+                dur = max(0, (ev_dt - state_start_dt).total_seconds())
+                total_break_seconds += dur
+                break_segments.append({
+                    'start_time': state_start_dt,
+                    'end_time': ev_dt,
+                    'duration_seconds': int(dur)
+                })
             current_state = 'Working'
             state_start_dt = ev_dt
         elif ev_type == 'START_BREAK':
+            if current_state != 'Working':
+                continue
+            if state_start_dt:
+                total_work_seconds += max(0, (ev_dt - state_start_dt).total_seconds())
             current_state = 'On Break'
             state_start_dt = ev_dt
         elif ev_type == 'END_WORK':
+            if current_state in ('Not Started', 'Ended'):
+                continue
+            if current_state == 'Working' and state_start_dt:
+                total_work_seconds += max(0, (ev_dt - state_start_dt).total_seconds())
+            elif current_state == 'On Break' and state_start_dt:
+                dur = max(0, (ev_dt - state_start_dt).total_seconds())
+                total_break_seconds += dur
+                break_segments.append({
+                    'start_time': state_start_dt,
+                    'end_time': ev_dt,
+                    'duration_seconds': int(dur)
+                })
             current_state = 'Ended'
             end_time = ev['timestamp']
             state_start_dt = None
@@ -1104,6 +1133,8 @@ def status_view(request):
     return Response({
         'server_time': now_utc.isoformat().replace("+00:00", "Z"),
         'status': today_metrics['status'],
+        'current_attendance_status': today_metrics['status'],
+        'current_task_status': active_task['status'] if active_task else 'NONE',
         'tracker_state': today_metrics['tracker_state'],
         'start_time': today_metrics['start_time'],
         'end_time': today_metrics['end_time'],
